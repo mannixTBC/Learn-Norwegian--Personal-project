@@ -45,6 +45,7 @@ app.use('/api/voice/transcripts', voiceTranscriptsRouter);
 app.use('/api/voice', voiceRouter);
 app.use('/api/account', accountRouter);
 app.use('/api/contact', express.json({ limit: '16kb' }), require('./routes/contact'));
+app.use('/api/revenuecat/webhook', require('./routes/revenuecat'));
 
 app.use((err, req, res, next) => {
   console.error(err.stack);
