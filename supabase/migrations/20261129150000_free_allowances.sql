@@ -27,7 +27,7 @@ declare
     then to_char(now() at time zone 'utc', 'YYYY-MM-DD') else 'once' end;
   v_row public.free_allowances;
 begin
-  select coalesce(bool_or(p.plan = 'premium' and (p.premium_until is null or p.premium_until > now())), false)
+  select coalesce(bool_or(p.plan = 'premium' and (p.premium_until is null or p.premium_until > now() - interval '3 days')), false)
     into v_premium from public.profiles p where p.id = p_user;
   if v_premium then
     return query select true, 'premium'::text;
@@ -62,7 +62,7 @@ declare
   v_row public.free_allowances;
   v_inserted integer;
 begin
-  select coalesce(bool_or(p.plan = 'premium' and (p.premium_until is null or p.premium_until > now())), false)
+  select coalesce(bool_or(p.plan = 'premium' and (p.premium_until is null or p.premium_until > now() - interval '3 days')), false)
     into v_premium from public.profiles p where p.id = p_user;
   if v_premium then
     return query select true, 'premium'::text;
@@ -128,7 +128,7 @@ declare
   v_result jsonb;
 begin
   select p.plan, p.premium_until into v_plan, v_until from public.profiles p where p.id = p_user;
-  v_premium := coalesce(v_plan = 'premium' and (v_until is null or v_until > now()), false);
+  v_premium := coalesce(v_plan = 'premium' and (v_until is null or v_until > now() - interval '3 days'), false);
 
   select jsonb_build_object(
     'premium', v_premium,
@@ -140,6 +140,8 @@ begin
         select 1 from public.free_allowances f
         where f.user_id = p_user and f.feature = feature.feature
           and f.period = case when feature.feature = 'pronunciation' then v_today else 'once' end
+          and (feature.feature <> 'live_trial'
+            or f.attempts >= 2 or f.created_at <= now() - interval '10 minutes')
       ), 'sessionId', (
         select f.session_id from public.free_allowances f
         where f.user_id = p_user and f.feature = feature.feature
