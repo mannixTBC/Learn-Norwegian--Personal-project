@@ -20,4 +20,17 @@ router.delete('/', requireAuth, async (req, res, next) => {
   }
 });
 
+router.get('/access', requireAuth, async (req, res, next) => {
+  try {
+    const status = await require('../freeAccess').getFreeAccess().status(req);
+    res.set('Cache-Control', 'no-store');
+    return res.json(status);
+  } catch (error) {
+    if (error?.code === 'ACCESS_UNAVAILABLE') {
+      return res.status(503).json({ code: error.code, error: error.message });
+    }
+    return next(error);
+  }
+});
+
 module.exports = router;
