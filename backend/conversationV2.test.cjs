@@ -148,6 +148,41 @@ test('help and finish on a situation check the trial',async()=>{
   assert.equal(allowed.status,200);assert.deepEqual(h.calls,[['check','situation',session.id]]);
  }finally{await h.close();}
 });
+test('example help calls the AI, so it consumes the trial like a turn',async()=>{
+ const h=await trialHarness({checkReason:'available',consumeReason:'trial'});
+ try{
+  const session=await h.start(h.practical,'scenario');
+  const example=kind=>({commandId:require('node:crypto').randomUUID(),expectedRevision:session.revision,kind});
+  const failed=await h.post(`/sessions/${session.id}/help`,example('example'));
+  assert.equal(failed.status,503);assert.equal(failed.body.code,'AI_PROVIDER_UNAVAILABLE');
+  assert.deepEqual(h.calls,[['consume','situation',session.id],['evaluate'],['release','situation',session.id]]);
+  h.reasons.consume='used';h.calls.length=0;
+  const denied=await h.post(`/sessions/${session.id}/help`,example('example'));
+  assert.equal(denied.status,402);assert.equal(denied.body.code,'PREMIUM_REQUIRED');assert.equal(denied.body.feature,'situation');
+  assert.deepEqual(h.calls,[['consume','situation',session.id]]);
+  h.calls.length=0;
+  const hint=await h.post(`/sessions/${session.id}/help`,example('hint'));
+  assert.equal(hint.status,200);assert.deepEqual(h.calls,[['check','situation',session.id]]);
+ }finally{await h.close();}
+});
+test('the production mount passes access through to the V2 router',async()=>{
+ process.env.CONVERSATION_V2_ENABLED='true';process.env.VITE_SUPABASE_URL='https://example.supabase.co';process.env.SUPABASE_SERVICE_ROLE_KEY='test-server-key';
+ const {practicalConversations}=await import('./conversation-v2/practicalCatalog.mjs');
+ const practical=practicalConversations.find(s=>s.learningLanguage==='nb'&&Object.hasOwn(s.locales,'ro'));
+ const calls=[];
+ const access={check:async(req,feature)=>{calls.push(['check',feature]);return {allowed:false,reason:'used'};},
+  consume:async()=>{throw Error('Unexpected consume');},release:async()=>{}};
+ const client={rpc:()=>{throw Error('Unexpected database call');},from:()=>({delete:()=>({lt:()=>({abortSignal:async()=>({error:null})})})})};
+ const authenticate=(req,res,next)=>{req.userId='11111111-1111-4111-8111-111111111111';next();};
+ const app=express();assert.equal(mount(app,express,{client,authenticate,access}),true);
+ const server=app.listen(0);await new Promise(r=>server.once('listening',r));
+ try{
+  const r=await fetch(`http://127.0.0.1:${server.address().port}/api/conversations/v2/sessions`,{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({scenarioId:practical.id,scenarioVersion:practical.version,supportLanguage:'ro',mode:'scenario',variantId:practical.variants[0].id})});
+  assert.equal(r.status,402);assert.deepEqual({...(await r.json()),error:undefined},{code:'PREMIUM_REQUIRED',feature:'situation',error:undefined});
+  assert.deepEqual(calls,[['check','situation']]);
+ }finally{await new Promise(r=>server.close(r));}
+});
 test('live-token consumes the Live trial and limits a free call to three minutes',async()=>{
  for(const [reason,trial,maxSeconds] of [['trial',true,180],['retry',true,180],['premium',false,1200]]){
   const h=await trialHarness({consumeReason:reason});

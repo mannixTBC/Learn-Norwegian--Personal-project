@@ -110,11 +110,13 @@ export function createConversationRouter({express, enabled = false, requireAuth,
       check(req.body && !Object.hasOwn(req.body,'type'),'INVALID_COMMAND');
       const command = {...req.body,type}; validateCommand(command);
       const id = sessionId(req), feature = type==='liveTranscript' ? null : await sessionFeature(req,id);
-      if (!feature || type!=='turn') {
+      // Turns and example help call the AI provider; other help and finish only need the trial open.
+      const callsProvider = type==='turn' || (type==='help' && command.kind==='example');
+      if (!feature || !callsProvider) {
         if (feature) await allow(req,'check',feature,id);
         return res.json(await service(req).dispatch(id,req.userId,command));
       }
-      // A turn consumes the trial before the provider call; a failed first turn gives it back.
+      // Consume the trial before the provider call; a failed first call gives it back.
       const reason = await allow(req,'consume',feature,id);
       try {res.json(await service(req).dispatch(id,req.userId,command));}
       catch (error) {if (reason==='trial') await access.release(req,feature,id); throw error;}
