@@ -2,6 +2,9 @@
 const {voiceLanguage} = require('../languageContext');
 const express = require('express');
 const { toAzureWav } = require('../audioConversion');
+const { requireAuth } = require('../middleware/authSupabaseUser');
+const { isAndroidTestUser } = require('../androidTestAccess');
+const { createPronunciationLimit } = require('../pronunciationLimit');
 
 const router = express.Router();
 
@@ -206,7 +209,13 @@ router.get('/status', (req, res) => res.json({
   voice: AZURE_SPEECH_VOICE,
 }));
 
-router.post('/model', async (req, res) => {
+// Both routes spend the Azure Speech quota, so they need an account and a per-user limit.
+const allowCall = createPronunciationLimit();
+const limitCalls = (req, res, next) => (allowCall(req.userId, isAndroidTestUser(req))
+  ? next()
+  : res.status(429).json({ error: 'Așteaptă puțin înainte de următoarea înregistrare.', code: 'PRONUNCIATION_RATE_LIMIT' }));
+
+router.post('/model', requireAuth, limitCalls, async (req, res) => {
   const { text = '', slow = false } = req.body || {};
   const normalizedText = typeof text === 'string' ? text.trim() : '';
 
@@ -238,7 +247,7 @@ router.post('/model', async (req, res) => {
   }
 });
 
-router.post('/evaluate', async (req, res) => {
+router.post('/evaluate', requireAuth, limitCalls, async (req, res) => {
   const { audioBase64, mimeType = 'audio/webm', referenceText = '' } = req.body || {};
 
   if (!audioBase64 || typeof audioBase64 !== 'string') {
