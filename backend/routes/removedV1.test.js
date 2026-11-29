@@ -35,7 +35,7 @@ const request = (method, path, body) => send(`http://local${path}`, {
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
 
-test('V1 conversation, scenario, live and voice practice routes are gone', async () => {
+test('V1 conversation, scenario and live routes are gone', async () => {
   const removed = [
     ['POST', '/api/scenarios/start', { scenarioId: 'cafe-order', level: 'A1' }],
     ['POST', '/api/scenarios/resume', { sessionToken: 'x' }],
@@ -47,8 +47,6 @@ test('V1 conversation, scenario, live and voice practice routes are gone', async
     ['POST', '/api/voice/session', { level: 'A1', mode: 'free' }],
     ['POST', '/api/live/session', { level: 'A1', mode: 'free' }],
     ['GET', '/api/live/status'],
-    ['POST', '/api/voice/practice/start', { level: 'A1', lessonId: 1 }],
-    ['POST', '/api/voice/practice/transcribe', {}],
   ];
   for (const [method, path, body] of removed) {
     assert.equal((await request(method, path, body)).status, 404, `${method} ${path} should be removed`);
@@ -56,7 +54,8 @@ test('V1 conversation, scenario, live and voice practice routes are gone', async
   assert.equal(providerRequests.length, 0);
 });
 
-test('lesson chat, translation and voice status still answer', async () => {
+test('lesson chat, translation, voice status and lesson voice practice still answer', async () => {
+  assert.notEqual((await request('POST', '/api/voice/practice/start', { level: 'A1', lessonId: 1 })).status, 404);
   const start = await request('POST', '/api/chat/start', { level: 'A1', lessonId: 1 });
   assert.notEqual(start.status, 404);
   assert.equal(start.status, 200);

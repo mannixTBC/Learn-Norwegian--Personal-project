@@ -32,7 +32,7 @@
     "ws": "^8.18.0"
   },
   "scripts": {
-    "test:transcription": "node --test backend/deepgramTranscription.test.cjs backend/routes/transcription.test.cjs",
+    "test:transcription": "node --test backend/deepgramTranscription.test.cjs backend/routes/transcription.test.cjs backend/routes/voicePractice.test.js backend/voiceTranscriptDecision.test.js",
     "start": "concurrently -k -n API,WEB -c yellow,cyan \"npm:dev:backend\" \"npm:dev:frontend\"",
     "dev": "npm run start",
     "dev:frontend": "vite --host 0.0.0.0 --port 4173",
@@ -68,7 +68,7 @@
     "android:sync": "npm run build:voice-context && npm run build:client && cap sync android",
     "android:open": "cap open android",
     "android:apk": "npm run android:sync && cd android && gradlew.bat assembleDebug",
-    "test:dialogue": "node --test backend/routes/chat.test.js backend/voiceTutor.test.js backend/voiceStreamTicket.test.js scripts/test-dialogue-audit.mjs scripts/test-dialogue-ui.mjs && node scripts/test-voice-client.mjs && node scripts/test-voice-practice-client.mjs",
+    "test:dialogue": "node --test backend/routes/chat.test.js backend/routes/voicePractice.test.js backend/voiceTutor.test.js backend/voiceTranscriptDecision.test.js backend/voiceStreamTicket.test.js scripts/test-dialogue-audit.mjs scripts/test-dialogue-ui.mjs && node scripts/test-voice-client.mjs && node scripts/test-voice-practice-client.mjs",
     "test:dialogue:live": "node scripts/test-dialogue-live.mjs",
     "test:scenarios": "node --test scripts/test-scenario-progress.mjs backend/scenarioContract.test.js backend/scenarioLevels.test.js backend/scenarioAssessment.test.js backend/scenarioSession.test.js scripts/test-scenario-session-transport.mjs && node scripts/test-scenario-levels-ui.mjs && node scripts/test-scenario-session-ui.mjs && node scripts/test-scenario-voice-ui.mjs && npm run test:scenario-recommendations",
     "test:scenarios:live": "node scripts/test-scenarios-live.mjs",
