@@ -17,13 +17,6 @@ const GoogleIcon = () => (
   </svg>
 );
 
-const GuestIcon = () => (
-  <svg className="auth-guest__mark" viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M12 12.25a4.25 4.25 0 1 0 0-8.5 4.25 4.25 0 0 0 0 8.5Z" />
-    <path d="M4.75 20.25c.58-3.37 3.52-5.5 7.25-5.5s6.67 2.13 7.25 5.5" />
-  </svg>
-);
-
 const AuthPage = () => {
   const history = useHistory();
   const location = useLocation();
@@ -32,7 +25,6 @@ const AuthPage = () => {
     isAuthenticated,
     passwordRecovery,
     login,
-    loginAsGuest,
     loginWithGoogle,
     register,
     requestPasswordReset,
@@ -131,18 +123,6 @@ const AuthPage = () => {
     }
   };
 
-  const continueAsGuest = async () => {
-    clearFeedback();
-    setSubmitting(true);
-    try {
-      await loginAsGuest();
-      history.replace(destination);
-    } catch (authError) {
-      setError(authError.message);
-      setSubmitting(false);
-    }
-  };
-
   const isRecovery = mode === 'recovery';
   const installedApp = isInstalledAppView();
   const FormHeading = installedApp ? 'h1' : 'h2';
@@ -173,11 +153,6 @@ const AuthPage = () => {
               <span className="auth-google__arrow" aria-hidden="true">→</span>
             </button>
             <button className="auth-mobile-email" type="button" disabled={submitting} onClick={() => { switchMode('login'); setMobileEmailOpen(true); }}>{ui('web_1819b7be8f668300')}</button>
-            <button className="auth-guest" type="button" disabled={submitting} onClick={continueAsGuest}>
-              <span className="auth-guest__icon"><GuestIcon /></span>
-              <span><strong>{ui('ui_57ef432292f0f5c3')}</strong><small>{ui('web_5644b21c5b95ba5b')}</small></span>
-              <span className="auth-guest__arrow" aria-hidden="true">→</span>
-            </button>
             <p className="auth-fjord__register">{ui('web_aa8def74208ef8fd')}<button type="button" onClick={() => { switchMode('register'); setMobileEmailOpen(true); }}>{ui('ui_216147cfd0d20f2c')}</button></p>
             {error && <div className="auth-error" role="alert">{error}</div>}
           </section>}
@@ -208,11 +183,6 @@ const AuthPage = () => {
                   <span className="auth-google__icon"><GoogleIcon /></span>
                   <span className="auth-google__copy"><strong>{ui('ui_f109a965ce4721cd')}</strong><small>{ui('web_1232ad38bf36254b')}</small></span>
                   <span className="auth-google__arrow" aria-hidden="true">→</span>
-                </button>
-                <button className="auth-guest" type="button" disabled={submitting} onClick={continueAsGuest}>
-                  <span className="auth-guest__icon"><GuestIcon /></span>
-                  <span><strong>{ui('ui_57ef432292f0f5c3')}</strong><small>{ui('web_5644b21c5b95ba5b')}</small></span>
-                  <span className="auth-guest__arrow" aria-hidden="true">→</span>
                 </button>
               </section>}
             </>}
