@@ -1,6 +1,7 @@
 // nordlingo-language-context-v1
 const {voiceLanguage} = require('../languageContext');
 const express = require('express');
+const { toAzureWav } = require('../audioConversion');
 
 const router = express.Router();
 
@@ -82,9 +83,12 @@ const evaluateWithAzure = async ({ audio, mimeType, referenceText }) => {
     throw new Error('Regiunea Azure Speech nu este validă.');
   }
 
-  const isWav = mimeType.includes('wav');
   const isOgg = mimeType.includes('ogg');
-  if (!isWav && !isOgg) return null;
+  if (!mimeType.includes('wav') && !isOgg) {
+    // The app records M4A; Azure needs WAV/OGG. Without ffmpeg, fall back to the next provider.
+    audio = await toAzureWav(audio);
+    if (!audio) return null;
+  }
 
   const assessmentOptions = Buffer.from(JSON.stringify({
     ReferenceText: referenceText,
