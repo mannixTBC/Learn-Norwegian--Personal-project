@@ -1,5 +1,6 @@
 // nordlingo-language-context-v1
-const {addLanguageInstructions} = require('../languageContext');
+const {addLanguageInstructions,translationInstructions} = require('../languageContext');
+const {textModelSettings} = require('../textModel');
 const express = require('express');
 const {prepareCourseSession}=require('../courseRuntime.cjs');
 
@@ -83,7 +84,22 @@ router.use((req, res, next) => {
   return requireAuth(req, res, next);
 });
 
-router.use(require('./freeConversation'));
+// Translation for the V2 conversation screen, moved unchanged from the former
+// free-conversation router (same validation, quota, model settings and errors).
+const translateFail=(message,status=400)=>Object.assign(new Error(message),{status});
+const translateWrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){const status=e.status||502;res.status(status).json({error:status<500?e.message:'Nora nu poate răspunde momentan. Încearcă din nou.'});}};
+async function completeTranslation(req,messages,json=false){
+ if(!isOpenAIConfigured())throw translateFail('Asistentul nu este configurat.',503);
+ await consumeChatQuota(req);let completion;
+ try{completion=await getOpenAI().chat.completions.create({...textModelSettings('chat'),temperature:.4,max_completion_tokens:1400,store:false,...(json?{response_format:{type:'json_object'}}:{}),messages},{timeout:15000,maxRetries:0});
+ const choice=completion?.choices?.[0];if(choice?.finish_reason!=='stop'||choice.message?.refusal||!choice.message?.content)throw translateFail('Răspuns incomplet.',502);return choice.message.content;
+ }finally{try{await recordChatUsage(req,completion?.usage||null);}catch(e){console.warn("free-conversation-usage",e.name);}}
+}
+router.post('/translate',translateWrap(async(req,res)=>{
+ const text=req.body?.text;if(typeof text!=='string'||!text.trim()||text.length>1800)throw translateFail('Text invalid.');
+ const translation=await completeTranslation(req,[{role:'system',content:translationInstructions()},{role:'user',content:text}]);
+ res.json({translation});
+}));
 
 /** Starts a signed, short-lived lesson conversation without contacting OpenAI. */
 router.post('/start', wrap(async (req, res) => {

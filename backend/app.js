@@ -10,7 +10,6 @@ const pronunciationRouter = require('./routes/pronunciation');
 const billingRouter = require('./routes/billing');
 const chatRouter = require('./routes/chat');
 const voiceRouter = require('./routes/voice');
-const voicePracticeRouter = require('./routes/voicePractice');
 const voiceStreamRouter = require('./routes/voiceStream');
 const voiceTranscriptsRouter = require('./routes/voiceTranscripts');
 const accountRouter = require('./routes/account');
@@ -19,14 +18,12 @@ const app = express();
 
 app.use(cors({ origin: true }));
 require('./conversationV2').mount(app,express);
-app.use(['/api/chat','/api/scenarios','/api/voice','/api/pronunciation','/api/transcription','/api/speech'], require('./languageContext').languageMiddleware);
+app.use(['/api/chat','/api/voice','/api/pronunciation','/api/transcription','/api/speech'], require('./languageContext').languageMiddleware);
 // Text chat never needs the multi-megabyte body allowance used by voice uploads.
 // Mount it first with a deliberately small parser so oversized requests are
 // rejected before they consume memory or reach the OpenAI integration.
-app.use('/api/scenarios', express.json({ limit: '300kb' }), require('./routes/scenarios'));
 app.use('/api/chat', express.json({ limit: '56kb' }), chatRouter);
 app.use('/api/transcription', express.json({ limit: '1400kb' }), require('./routes/transcription'));
-app.use('/api/live', express.json({limit:'56kb'}), require('./liveLanguageContext').liveLanguageMiddleware, voiceRouter);
 app.use(express.json({ limit: '6mb' }));
 
 app.get('/api/health', (req, res) => {
@@ -40,7 +37,6 @@ app.use('/api/lesson-speech', require('./lessonSpeechRoute'));
 app.use('/api/pronunciation', pronunciationRouter);
 app.use('/api/billing', billingRouter);
 app.use('/api/voice/stream', voiceStreamRouter);
-app.use('/api/voice/practice', voicePracticeRouter);
 app.use('/api/voice/transcripts', voiceTranscriptsRouter);
 app.use('/api/voice', voiceRouter);
 app.use('/api/account', accountRouter);
