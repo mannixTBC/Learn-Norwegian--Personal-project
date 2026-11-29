@@ -8,16 +8,15 @@ import {installLanguageReader} from '../../languages/runtime';
 import {getCareerProfile} from '../../services/careerProfile';
 
 const SESSION_KEY = 'norwegiata_frontend_session';
-const GUEST_SESSION = '__norwegiata_guest__';
 const AuthContext = createContext(null);
-
-const guestUser = { id: 'guest', name: 'Vizitator', avatarUrl: '', isGuest: true };
 
 /** Entitlements default pentru utilizatori neautentificați. */
 const FREE_ENTITLEMENTS = { plan: 'free', isPremium: false, premiumUntil: null, entitlementSource: 'db' };
 
+// Conturile de vizitator nu mai sunt acceptate: API-ul le refuză (ACCOUNT_REQUIRED),
+// deci o sesiune anonimă este tratată ca lipsa unei sesiuni.
 const formatUser = (authUser) => {
-  if (!authUser) return null;
+  if (!authUser || authUser.is_anonymous) return null;
   const metadata = authUser.user_metadata || {};
   const name = metadata.full_name || metadata.name || (authUser.email ? authUser.email.split('@')[0] : 'Vizitator');
   return {
@@ -25,7 +24,7 @@ const formatUser = (authUser) => {
     email: authUser.email || '',
     name,
     avatarUrl: metadata.avatar_url || metadata.picture || '',
-    isGuest: Boolean(authUser.is_anonymous),
+    isGuest: false,
   };
 };
 
@@ -41,7 +40,7 @@ const authMessage = (error) => {
 };
 
 const ensureSupabase = () => {
-  if (!supabase) throw new Error('Conectarea cu un cont nu este disponibilă momentan. Poți continua ca vizitator.');
+  if (!supabase) throw new Error('Conectarea cu un cont nu este disponibilă momentan. Încearcă din nou mai târziu.');
 };
 
 const authRedirectUrl = (path) => (isNativeApp() ? webUrl(path) : `${window.location.origin}${path}`);
@@ -55,23 +54,31 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     if (!supabase) {
-      setUser(localStorage.getItem(SESSION_KEY) === GUEST_SESSION ? guestUser : null);
+      localStorage.removeItem(SESSION_KEY);
+      setUser(null);
       setInitializing(false);
       return undefined;
     }
 
     let mounted = true;
+    localStorage.removeItem(SESSION_KEY);
+    // Închide local sesiunile anonime rămase din vechiul mod vizitator.
+    const dropAnonymous = (session) => {
+      // Amânat: apelurile Supabase din interiorul onAuthStateChange se pot bloca.
+      if (session?.user?.is_anonymous) setTimeout(() => void supabase.auth.signOut({ scope: 'local' }).catch(() => {}), 0);
+    };
     supabase.auth.getSession().then(({ data, error }) => {
       if (!mounted) return;
       if (error) setUser(null);
-      else setUser(formatUser(data.session && data.session.user));
+      else { dropAnonymous(data.session); setUser(formatUser(data.session && data.session.user)); }
       setInitializing(false);
     });
 
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
       if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
-      if (!session?.user) setProgressOwner(null);
+      dropAnonymous(session);
+      if (!session?.user || session.user.is_anonymous) setProgressOwner(null);
       setUser(formatUser(session && session.user));
       setInitializing(false);
     });
@@ -142,27 +149,6 @@ export const AuthProvider = ({ children }) => {
     return formatUser(data.user);
   };
 
-  const loginAsGuest = async () => {
-    if (supabase) {
-      try {
-        const { data, error } = await supabase.auth.signInAnonymously();
-        if (error) throw new Error(authMessage(error));
-        return formatUser(data.user);
-      } catch (err) {
-        // „Continuă ca vizitator" trebuie să funcționeze mereu. Dacă auth-ul
-        // Supabase e indisponibil (eroare de rețea, proiect pauzat, anonim
-        // dezactivat în dashboard), cădem transparent pe o sesiune locală
-        // de vizitator, ca să poată folosi aplicația fără cont.
-        localStorage.setItem(SESSION_KEY, GUEST_SESSION);
-        setUser(guestUser);
-        return guestUser;
-      }
-    }
-    localStorage.setItem(SESSION_KEY, GUEST_SESSION);
-    setUser(guestUser);
-    return guestUser;
-  };
-
   const loginWithGoogle = async () => {
     ensureSupabase();
     const { error } = await supabase.auth.signInWithOAuth({
@@ -223,7 +209,6 @@ export const AuthProvider = ({ children }) => {
     setPasswordRecovery,
     register,
     login,
-    loginAsGuest,
     loginWithGoogle,
     requestPasswordReset,
     updatePassword,
