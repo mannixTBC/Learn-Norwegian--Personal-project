@@ -46,9 +46,13 @@ const escapeXml = (value = '') => String(value)
 
 const secondsFromTicks = (ticks = 0) => Number(ticks) / 10000000;
 
+// The REST short-audio API returns scores directly on NBest, Words and Phonemes;
+// the Speech SDK nests them under PronunciationAssessment. Accept both.
+const scoresOf = (item) => (item && item.PronunciationAssessment) || item || {};
+
 const normalizeAzureResult = (payload) => {
   const best = Array.isArray(payload.NBest) ? payload.NBest[0] : null;
-  const pronunciation = best && best.PronunciationAssessment ? best.PronunciationAssessment : {};
+  const pronunciation = scoresOf(best);
   const azureWords = best && Array.isArray(best.Words) ? best.Words : [];
 
   return {
@@ -58,12 +62,12 @@ const normalizeAzureResult = (payload) => {
       text: word.Word || '',
       start: secondsFromTicks(word.Offset),
       end: secondsFromTicks(Number(word.Offset || 0) + Number(word.Duration || 0)),
-      accuracyScore: word.PronunciationAssessment?.AccuracyScore ?? null,
-      errorType: word.PronunciationAssessment?.ErrorType || 'None',
+      accuracyScore: scoresOf(word).AccuracyScore ?? null,
+      errorType: scoresOf(word).ErrorType || 'None',
       phonemes: Array.isArray(word.Phonemes)
         ? word.Phonemes.map((phoneme) => ({
-          phoneme: phoneme.Phoneme,
-          accuracyScore: phoneme.PronunciationAssessment?.AccuracyScore ?? null,
+          phoneme: phoneme.Phoneme || '',
+          accuracyScore: scoresOf(phoneme).AccuracyScore ?? null,
         }))
         : [],
     })),
@@ -281,3 +285,4 @@ router.post('/evaluate', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.normalizeAzureResult = normalizeAzureResult;
