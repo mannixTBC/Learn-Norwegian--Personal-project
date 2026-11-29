@@ -3,6 +3,7 @@ const {mountConversationV2}=require('./conversation-v2/mount.mjs');
 const {pilotScenarios}=require('./conversation-v2/pilot.mjs');
 const {requireAuth}=require('./middleware/authSupabaseUser');
 const {consumeChatQuota,recordChatUsage}=require('./chatUsage');
+const {getFreeAccess}=require('./freeAccess');
 
 const createLiveQuota=(consume,release)=>async req=>{try{await consume(req);}finally{await release(req,null);}};
 function mount(app,express,dependencies={}){
@@ -26,6 +27,8 @@ function mount(app,express,dependencies={}){
  // concurrency lease immediately; live audio usage is not text-token usage.
  const liveQuota=createLiveQuota(consumeChatQuota,recordChatUsage);
  mountConversationV2(app,{enabled:true,express,requireAuth:auth,client,catalog:pilotScenarios,
+  // One-time trials for situations, free dialogue and Live; Premium is unlimited.
+  access:dependencies.access||getFreeAccess(),
   canSaveLiveTranscript:async owner=>{const {data,error}=await client.from('voice_transcript_preferences').select('improvement_consent').eq('user_id',owner).maybeSingle();if(error)throw error;return data?.improvement_consent===true;},
   ai:{enabled:process.env.CONVERSATION_V2_AI_ENABLED==='true',getClient:require('./openai').getOpenAI,
    getSettings:()=>require('./textModel').textModelSettings('chat'),consumeQuota:consumeChatQuota,recordUsage:recordChatUsage,

@@ -10,10 +10,21 @@ const statuses = {SESSION_NOT_FOUND:404, SESSION_EXPIRED:410, SESSION_EXISTS:409
   SESSION_COMMAND_LIMIT:429,V2_QUOTA_EXCEEDED:429,V2_QUOTA_UNAVAILABLE:503,
   INVALID_AI_CONFIG:503,INVALID_EVALUATOR:502,
   AI_PROVIDER_UNAVAILABLE:503,AI_REFUSAL:502,INVALID_AI_OUTPUT:502,INVALID_AI_REPLY:502,
-  INVALID_ASSESSMENT:502,INVALID_EVIDENCE:502,MISSING_EVIDENCE:502,MISSING_PRIOR_CONTEXT:502,INVALID_FEEDBACK:502};
+  INVALID_ASSESSMENT:502,INVALID_EVIDENCE:502,MISSING_EVIDENCE:502,MISSING_PRIOR_CONTEXT:502,INVALID_FEEDBACK:502,
+  PREMIUM_REQUIRED:402,ACCESS_UNAVAILABLE:503};
+// Codes raised by the free access module (not ConversationError) that reach the client as is.
+const accessCodes = ['PREMIUM_REQUIRED','ACCESS_UNAVAILABLE'];
+const premiumRequired = feature => Object.assign(new Error('Premium required'),{code:'PREMIUM_REQUIRED',feature});
+
+// The one-time trial a session draws on. Level checks stay free; Live is gated at its token.
+export function featureFor(session, definition) {
+  if (definition?.levelCheck || session?.mode === 'live') return null;
+  if (session?.mode === 'free') return 'free_dialog';
+  return ['scenario','guided'].includes(session?.mode) ? 'situation' : null;
+}
 
 // Mount before the backend's broad JSON parser. No caller-supplied owner or evaluation.
-export function createConversationRouter({express, enabled = false, requireAuth, serviceForRequest, catalog,issueLiveToken,canSaveLiveTranscript}) {
+export function createConversationRouter({express, enabled = false, requireAuth, serviceForRequest, catalog,issueLiveToken,canSaveLiveTranscript,access}) {
   check(typeof requireAuth === 'function' && typeof serviceForRequest === 'function', 'INVALID_ROUTER_CONFIG');
   const router = express.Router();
   router.use((req,res,next) => {res.set('Cache-Control','no-store');
@@ -27,6 +38,18 @@ export function createConversationRouter({express, enabled = false, requireAuth,
   const wrap = fn => async (req,res,next) => {try {await fn(req,res);} catch(error) {next(error);}};
   const service = req => serviceForRequest(req);
   const sessionId = req => {check(uuid(req.params.id),'INVALID_SESSION_ID');return req.params.id;};
+  const definitionOf = s => catalog.find(d => d.id === s.scenarioId && d.version === s.scenarioVersion);
+  // Without access every route behaves as before. A denied trial never reaches the provider.
+  const allow = async (req, operation, feature, id) => {
+    const result = await access[operation](req, feature, id);
+    if (!result.allowed) throw premiumRequired(feature);
+    return result.reason;
+  };
+  const sessionFeature = async (req, id) => {
+    if (!access) return null;
+    const current = await service(req).resume(id, req.userId);
+    return featureFor(current, definitionOf(current));
+  };
   router.get('/catalog', wrap(async(req,res) => {
     const learning=req.query.learningLanguage||'nb';
     check(supportedPair(learning,req.query.supportLanguage),'INVALID_LANGUAGE');
@@ -52,8 +75,12 @@ export function createConversationRouter({express, enabled = false, requireAuth,
     check(text(body.scenarioId,80) && Number.isSafeInteger(body.scenarioVersion) && body.scenarioVersion > 0
       && /^[a-z]{2}$/.test(body.supportLanguage || '') && ['guided','scenario','free','live'].includes(body.mode)
       && text(body.variantId,80),'INVALID_COMMAND');
-    check(catalog.some(s => s.id === body.scenarioId && s.version === body.scenarioVersion),'INVALID_SCENARIO');
-    const result = await service(req).start({...body,ownerId:req.userId,sessionId:randomUUID()});
+    const definition = definitionOf(body);
+    check(definition,'INVALID_SCENARIO');
+    const id = randomUUID(), feature = access ? featureFor(body, definition) : null;
+    // Creating a session costs nothing: only check here, the first turn consumes.
+    if (feature) await allow(req,'check',feature,id);
+    const result = await service(req).start({...body,ownerId:req.userId,sessionId:id});
     res.status(201).json(result);
   }));
   router.get('/sessions/:id', wrap(async(req,res) => res.json(await service(req).resume(sessionId(req),req.userId))));
@@ -62,26 +89,44 @@ export function createConversationRouter({express, enabled = false, requireAuth,
     check(req.body&&Object.keys(req.body).length===1&&Number.isSafeInteger(req.body.expectedRevision),'INVALID_COMMAND');
     const id=sessionId(req),svc=service(req),current=await svc.resume(id,req.userId);
     check(current.mode==='live'&&!current.liveStarted,'INVALID_LIVE_STATE');
-    // Persist a one-shot claim before minting. Neither retries nor a second device can mint twice.
-    const claimed=await svc.dispatch(id,req.userId,{type:'liveStart',commandId:randomUUID(),expectedRevision:req.body.expectedRevision});
-    const definition=catalog.find(s=>s.id===claimed.scenarioId&&s.version===claimed.scenarioVersion);
-    res.json(await issueLiveToken(req,claimed,definition));
+    // The Live trial is drawn before the claim, so a denied account keeps the session unclaimed.
+    const reason=access?await allow(req,'consume','live_trial',id):null;
+    let token;
+    try {
+      // Persist a one-shot claim before minting. Neither retries nor a second device can mint twice.
+      const claimed=await svc.dispatch(id,req.userId,{type:'liveStart',commandId:randomUUID(),expectedRevision:req.body.expectedRevision});
+      token=await issueLiveToken(req,claimed,definitionOf(claimed));
+    } catch(error) {
+      if(reason==='trial')await access.release(req,'live_trial',id);
+      throw error;
+    }
+    if(!access)return res.json(token);
+    const trial=reason!=='premium';
+    res.json({...token,trial,maxSeconds:trial?180:1200});
   }));
   for (const [route,type] of [['turns','turn'],['help','help'],['finish','finish'],['live-transcript','liveTranscript']]) {
     router.post(`/sessions/:id/${route}`, wrap(async(req,res) => {
       if(type==='liveTranscript')check(await canSaveLiveTranscript?.(req.userId),'UNSUPPORTED_TRANSCRIPT_STORAGE');
       check(req.body && !Object.hasOwn(req.body,'type'),'INVALID_COMMAND');
       const command = {...req.body,type}; validateCommand(command);
-      res.json(await service(req).dispatch(sessionId(req),req.userId,command));
+      const id = sessionId(req), feature = type==='liveTranscript' ? null : await sessionFeature(req,id);
+      if (!feature || type!=='turn') {
+        if (feature) await allow(req,'check',feature,id);
+        return res.json(await service(req).dispatch(id,req.userId,command));
+      }
+      // A turn consumes the trial before the provider call; a failed first turn gives it back.
+      const reason = await allow(req,'consume',feature,id);
+      try {res.json(await service(req).dispatch(id,req.userId,command));}
+      catch (error) {if (reason==='trial') await access.release(req,feature,id); throw error;}
     }));
   }
   router.delete('/sessions/:id', wrap(async(req,res) => res.json(await service(req).delete(sessionId(req),req.userId))));
   router.use((error,req,res,next) => {
     if (res.headersSent) return next(error);
     const code = error.type === 'entity.too.large' ? 'BODY_TOO_LARGE' : error.type === 'entity.parse.failed' ? 'INVALID_JSON'
-      : error instanceof ConversationError ? error.code : 'V2_UNAVAILABLE';
+      : error instanceof ConversationError || accessCodes.includes(error?.code) ? error.code : 'V2_UNAVAILABLE';
     const status = code === 'BODY_TOO_LARGE' ? 413 : statuses[code] || (code.startsWith('INVALID_') || code.startsWith('UNSUPPORTED_') || code==='UNKNOWN_VARIANT' ? 400 : 503);
-    res.status(status).json({code,error:status >= 500 ? 'Conversația este indisponibilă momentan.' : 'Cererea nu poate fi procesată.'});
+    res.status(status).json({code,...(code==='PREMIUM_REQUIRED'?{feature:error.feature}:{}),error:status >= 500 ? 'Conversația este indisponibilă momentan.' : 'Cererea nu poate fi procesată.'});
   });
   return router;
 }
