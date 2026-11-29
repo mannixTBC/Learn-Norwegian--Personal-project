@@ -5,6 +5,10 @@ const { toAzureWav } = require('../audioConversion');
 const { requireAuth } = require('../middleware/authSupabaseUser');
 const { isAndroidTestUser } = require('../androidTestAccess');
 const { createPronunciationLimit } = require('../pronunciationLimit');
+const crypto = require('crypto');
+const freeAccess = require('../freeAccess');
+// Read lazily so tests (and config changes) can swap the access object.
+const getFreeAccess = () => freeAccess.getFreeAccess();
 
 const router = express.Router();
 
@@ -14,6 +18,7 @@ const AZURE_SPEECH_VOICE = process.env.AZURE_SPEECH_VOICE || 'nb-NO-PernilleNeur
 const ELEVENLABS_API_KEY = process.env.ELEVENLABS_API_KEY;
 const MAX_REFERENCE_LENGTH = 500;
 const MAX_AUDIO_BYTES = 4 * 1024 * 1024;
+const ROUND_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const azureLanguage = () => voiceLanguage().locale;
 const ALLOWED_AUDIO_TYPES = new Set([
   'audio/webm',
@@ -248,7 +253,7 @@ router.post('/model', requireAuth, limitCalls, async (req, res) => {
 });
 
 router.post('/evaluate', requireAuth, limitCalls, async (req, res) => {
-  const { audioBase64, mimeType = 'audio/webm', referenceText = '' } = req.body || {};
+  const { audioBase64, mimeType = 'audio/webm', referenceText = '', roundId } = req.body || {};
 
   if (!audioBase64 || typeof audioBase64 !== 'string') {
     return res.status(400).json({ error: 'Lipsește înregistrarea audio.' });
@@ -263,16 +268,48 @@ router.post('/evaluate', requireAuth, limitCalls, async (req, res) => {
     return res.status(503).json({ error: 'Mediul serverului nu poate procesa fișiere audio.', fallback: true });
   }
 
+  if (roundId !== undefined && (typeof roundId !== 'string' || !ROUND_ID.test(roundId))) {
+    return res.status(400).json({ error: 'Identificatorul rundei nu este valid.' });
+  }
+
   const cleanBase64 = audioBase64.replace(/^data:[^;]+;base64,/, '');
   const audio = Buffer.from(cleanBase64, 'base64');
   if (!audio.length || audio.length > MAX_AUDIO_BYTES) {
     return res.status(413).json({ error: 'Înregistrarea este goală sau prea mare. Limita este de 30 de secunde.' });
   }
 
+  // Free users get one pronunciation round per UTC day: check before spending Azure quota,
+  // consume only once the recording actually contained speech.
+  const round = roundId || crypto.randomUUID();
+  let access;
+  try {
+    access = getFreeAccess();
+    const decision = await access.check(req, 'pronunciation', round);
+    if (!decision.allowed) {
+      return res.status(402).json({ error: 'Ai folosit verificarea de azi.', code: 'PREMIUM_REQUIRED', feature: 'pronunciation' });
+    }
+  } catch (error) {
+    if (error?.code === 'ACCESS_UNAVAILABLE') {
+      return res.status(503).json({ error: error.message, code: 'ACCESS_UNAVAILABLE' });
+    }
+    throw error;
+  }
+  const respond = async (result) => {
+    if (result.text?.trim() || result.words?.length) {
+      try {
+        // "used" here means another round opened meanwhile; the user already has the result, so send it.
+        await access.consume(req, 'pronunciation', round);
+      } catch (error) {
+        console.warn('[pronunciation] Runda nu a putut fi înregistrată:', error.message);
+      }
+    }
+    return res.json(result);
+  };
+
   const providerErrors = [];
   try {
     const azureResult = await evaluateWithAzure({ audio, mimeType, referenceText: referenceText.trim() });
-    if (azureResult) return res.json(azureResult);
+    if (azureResult) return await respond(azureResult);
   } catch (error) {
     providerErrors.push(error.message);
     console.warn('[pronunciation] Azure Speech indisponibil:', error.message);
@@ -280,7 +317,7 @@ router.post('/evaluate', requireAuth, limitCalls, async (req, res) => {
 
   try {
     const elevenLabsResult = await transcribeWithElevenLabs({ audio, mimeType });
-    if (elevenLabsResult) return res.json(elevenLabsResult);
+    if (elevenLabsResult) return await respond(elevenLabsResult);
   } catch (error) {
     providerErrors.push(error.message);
     console.warn('[pronunciation] ElevenLabs indisponibil:', error.message);
