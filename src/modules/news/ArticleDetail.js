@@ -2,6 +2,7 @@ import {ui} from '../../languages/messages.js';
 import React, { useState, useEffect } from 'react';
 import { Link, useParams, useLocation } from 'react-router-dom';
 import { apiUrl } from '../../services/api';
+import { authHeaders } from '../../services/authToken';
 import './ArticleDetail.css';
 
 const STORAGE_KEY = 'news_articles';
@@ -13,7 +14,7 @@ const translateText = async (text, toLang) => {
     try {
       const res = await fetch(apiUrl('/api/translate'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ text, fromLang, toLang }),
       });
       const data = await res.json();

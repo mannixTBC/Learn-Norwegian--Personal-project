@@ -1,5 +1,8 @@
 const {lessonSpeech} = require('../../backend/lessonSpeech');
 const {catalog, fallback, parsePair, assertReleased} = require('../../backend/languageContext');
+const {checkSession, createSessionLimit, sessionToken} = require('../../backend/middleware/sessionAuth');
+// Every clip spends Cartesia or ElevenLabs credits: a Supabase session (guests have an anonymous one) and a per-session ceiling.
+const allowSpeech = createSessionLimit();
 const ELEVENLABS_API_KEY = process.env.ELEVENLABS_API_KEY;
 const ELEVENLABS_VOICE_ID = process.env.ELEVENLABS_VOICE_ID;
 // Alice is a premade ElevenLabs voice available through the free API tier.
@@ -52,6 +55,9 @@ exports.handler = async (event) => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return jsonResponse(400, { error: 'Cererea nu conține JSON valid.' });
   }
+
+  const session = await checkSession(sessionToken(event.headers || {}, event.queryStringParameters || {}), allowSpeech);
+  if (session.error) return jsonResponse(session.status, { error: session.error });
 
   const { text } = input;
   const slow = input.slow === true || input.slow === 'true' || input.slow === '1';

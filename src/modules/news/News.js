@@ -1,6 +1,7 @@
 import {ui} from '../../languages/messages.js';
 import React, { useEffect, useState } from 'react';
 import { apiUrl } from '../../services/api';
+import { authHeaders } from '../../services/authToken';
 import './News.css';
 
 const PLACEHOLDER_IMAGE = 'https://images.unsplash.com/photo-1520769945061-0a448c463865?w=900&h=600&fit=crop';
@@ -21,7 +22,7 @@ const translateText = async (text, toLang) => {
     try {
       const response = await fetch(apiUrl('/api/translate'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ text, fromLang, toLang }),
       });
       const data = await response.json();
@@ -98,7 +99,7 @@ const News = () => {
       setError(null);
 
       try {
-        const response = await fetch(apiUrl('/api/news/headlines'));
+        const response = await fetch(apiUrl('/api/news/headlines'), { headers: await authHeaders() });
         const data = await response.json();
 
         if (!response.ok) throw new Error(data.error || 'Știrile nu au putut fi încărcate.');

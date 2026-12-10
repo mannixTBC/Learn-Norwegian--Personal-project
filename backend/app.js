@@ -32,10 +32,13 @@ app.get('/api/health', (req, res) => {
   res.json({ ok: true, message: 'NorvegiaTa API' });
 });
 
-app.use('/api/news', newsRouter);
-app.use('/api/translate', translateRouter);
-app.use('/api/speech', speechRouter);
-app.use('/api/lesson-speech', require('./lessonSpeechRoute'));
+// Paid helpers (news, translation, speech) need a Supabase session; website
+// guests have an anonymous one. Each session has its own call ceiling.
+const { requireSession } = require('./middleware/sessionAuth');
+app.use('/api/news', requireSession({ perMinute: 20, perDay: 300 }), newsRouter);
+app.use('/api/translate', requireSession({ perMinute: 30, perDay: 1000 }), translateRouter);
+app.use('/api/speech', requireSession(), speechRouter);
+app.use('/api/lesson-speech', requireSession(), require('./lessonSpeechRoute'));
 app.use('/api/pronunciation', pronunciationRouter);
 app.use('/api/billing', billingRouter);
 app.use('/api/voice/stream', voiceStreamRouter);
