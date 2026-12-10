@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "verifiedOn": "2026-11-14",
+  "verifiedOn": "2026-12-10",
   "provider": "cartesia",
-  "status": "prepared_not_deployed",
+  "status": "deployed",
   "scope": "Course dialogue voice routing and feedback voice routing; AI language-pair publication remains separate.",
   "voices": {
     "cathy": {
@@ -40,9 +40,10 @@
       "listedLanguageAccentCount": 26,
       "source": "https://play.cartesia.ai/voices/9626c31c-bec5-4cca-baa8-f8ba9e84c8bc",
       "verification": "provider_profile",
-      "audioValidated": false,
+      "audioValidated": true,
       "note": "Only NordLingo-relevant languages are recorded; English profile lists American and New Zealand accents, not British.",
-      "gender": "female"
+      "gender": "female",
+      "audioValidatedOn": "2026-12-10"
     },
     "lars": {
       "id": "d6dca1b6-cdd8-4e9c-823c-e03979261740",
@@ -53,9 +54,10 @@
       "listedLanguageAccentCount": 1,
       "source": "https://play.cartesia.ai/voices/d6dca1b6-cdd8-4e9c-823c-e03979261740",
       "verification": "provider_profile",
-      "audioValidated": false,
+      "audioValidated": true,
       "note": "Not returned by library search by name or ID during the audit. Direct voice profile exists, exposes Norwegian preview and Try in Text-to-Speech. API generation was not tested; do not infer retirement.",
-      "gender": "male"
+      "gender": "male",
+      "audioValidatedOn": "2026-12-10"
     },
     "mette": {
       "id": "eb929394-68e7-4e08-bd2f-e7055728a5e1",
@@ -66,9 +68,10 @@
       "listedLanguageAccentCount": 1,
       "source": "https://play.cartesia.ai/voices/eb929394-68e7-4e08-bd2f-e7055728a5e1",
       "verification": "provider_profile",
-      "audioValidated": false,
+      "audioValidated": true,
       "note": "Bright, professional Danish female; selected for clear, welcoming dialogue.",
-      "gender": "female"
+      "gender": "female",
+      "audioValidatedOn": "2026-12-10"
     },
     "freja": {
       "id": "bcdcad6d-4eb6-4a71-89fd-1ae2ce9f95d8",
@@ -79,9 +82,10 @@
       "listedLanguageAccentCount": 1,
       "source": "https://play.cartesia.ai/voices/bcdcad6d-4eb6-4a71-89fd-1ae2ce9f95d8",
       "verification": "provider_profile",
-      "audioValidated": false,
+      "audioValidated": true,
       "note": "Bright and articulate Swedish female, presenting information with clarity and warmth. Distinct from Freja - Nordic Reader.",
-      "gender": "female"
+      "gender": "female",
+      "audioValidatedOn": "2026-12-10"
     },
     "anneliese": {
       "id": "225ba8cf-9fc2-4371-a78c-fe38ba38898a",
@@ -92,9 +96,10 @@
       "listedLanguageAccentCount": 1,
       "source": "https://play.cartesia.ai/voices/225ba8cf-9fc2-4371-a78c-fe38ba38898a",
       "verification": "provider_profile",
-      "audioValidated": false,
+      "audioValidated": true,
       "note": "Clear, articulate Dutch female. Provider lists Dutch (Randstad).",
-      "gender": "female"
+      "gender": "female",
+      "audioValidatedOn": "2026-12-10"
     },
     "miruna": {
       "id": "26aa0590-65e4-436e-8dd9-b02e6caa5a37",
@@ -158,7 +163,8 @@
       "listedLanguageAccentCount": 23,
       "source": "https://play.cartesia.ai/voices/47c38ca4-5f35-497b-b1a3-415245fb35e1",
       "verification": "provider_profile",
-      "audioValidated": false
+      "audioValidated": true,
+      "audioValidatedOn": "2026-12-10"
     },
     "soren": {
       "id": "a466f9e2-28eb-4bb7-925c-8e8984950700",
@@ -170,7 +176,8 @@
       "listedLanguageAccentCount": 1,
       "source": "https://play.cartesia.ai/voices/a466f9e2-28eb-4bb7-925c-8e8984950700",
       "verification": "provider_profile",
-      "audioValidated": false
+      "audioValidated": true,
+      "audioValidatedOn": "2026-12-10"
     },
     "ludvig": {
       "id": "f4d8ad0e-ad3a-4c37-b99d-ff28e366781b",
@@ -182,7 +189,8 @@
       "listedLanguageAccentCount": 1,
       "source": "https://play.cartesia.ai/voices/f4d8ad0e-ad3a-4c37-b99d-ff28e366781b",
       "verification": "provider_profile",
-      "audioValidated": false
+      "audioValidated": true,
+      "audioValidatedOn": "2026-12-10"
     },
     "stijn": {
       "id": "da743a82-ddf2-4d9b-8eb8-ff67ca0b138e",
@@ -194,7 +202,8 @@
       "listedLanguageAccentCount": 1,
       "source": "https://play.cartesia.ai/voices/da743a82-ddf2-4d9b-8eb8-ff67ca0b138e",
       "verification": "provider_profile",
-      "audioValidated": false
+      "audioValidated": true,
+      "audioValidatedOn": "2026-12-10"
     }
   },
   "courses": {
@@ -270,7 +279,7 @@
     }
   },
   "supportAudio": {
-    "status": "implemented_not_deployed",
+    "status": "deployed",
     "languages": {
       "ro": {
         "locale": "ro-RO",
@@ -323,8 +332,14 @@
     }
   },
   "lessonAudio": {
-    "status": "implemented_not_deployed",
+    "status": "deployed",
     "endpoint": "/api/lesson-speech",
-    "failureBehavior": "error_no_device_fallback"
+    "failureBehavior": "error_no_device_fallback",
+    "auth": "signed_in_account_required",
+    "roles": [
+      "female",
+      "male",
+      "nora"
+    ]
   }
 }

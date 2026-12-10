@@ -3,7 +3,10 @@ const {textModelSettings} = require('../textModel');
 // nordlingo-feedback-languages-v1
 const {feedbackSpeech,feedbackSelection} = require('../feedbackSpeech');
 // nordlingo-language-context-v1
-const {bindSessionLanguages,verifySessionLanguages,languageInstructions,voiceLanguage,supportVoiceLanguage} = require('../languageContext');
+const {bindSessionLanguages,verifySessionLanguages,languageInstructions,voiceLanguage,supportVoiceLanguage,currentLanguages,catalog:languageCatalog} = require('../languageContext');
+const catalogLearning = languageCatalog.learning;
+const { lessonSpeech } = require('../lessonSpeech');
+const { lessonVoiceSelection } = require('../lessonVoiceSelection');
 const express = require('express');
 const crypto = require('node:crypto');
 const { requireAuth } = require('../middleware/authSupabaseUser');
@@ -70,49 +73,27 @@ const openAI = async (endpoint, body, json = true) => {
   return response;
 };
 const speech = async (settings) => Buffer.from(await (await openAI('audio/speech', { ...settings, response_format: 'mp3' })).arrayBuffer());
-const speechSettings = (input, language, dialogue = false) => ({ model: process.env.OPENAI_VOICE_TTS_MODEL || 'gpt-4o-mini-tts', voice: 'marin', input,
-  instructions: language === 'no'
-    ? dialogue
-      ? 'Speak clear Norwegian Bokmål with a neutral eastern Norwegian accent, slowly and naturally. Read the entire input verbatim, from beginning to end. It contains a reply followed by a question: speak both parts and do not omit the final question.'
-      : 'Speak clear Norwegian Bokmål with a neutral eastern Norwegian accent, slowly and naturally. Read only the question.'
-    : 'Citește numai textul, clar și natural în română. Pronunță corect eventualele expresii Bokmål.',
-  speed: language === 'no' ? (dialogue ? 0.82 : 0.9) : 1 });
-
-const elevenLabsDialogueSpeech = async (input) => {
-  const apiKey = process.env.ELEVENLABS_API_KEY;
-  const voiceId = process.env.ELEVENLABS_FEMALE_VOICE_ID || 'Xb7hH8MSUJpSbSDYk0k2';
-  if (!apiKey || !voiceId) return null;
-  const modelId = process.env.ELEVENLABS_MODEL_ID || 'eleven_flash_v2_5';
-  const endpoint = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`;
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    signal: AbortSignal.timeout(20_000),
-    headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
-    body: JSON.stringify({
-      text: input,
-      model_id: modelId,
-      language_code: 'no',
-      voice_settings: {
-        stability: 0.58,
-        similarity_boost: 0.78,
-        style: 0.12,
-        use_speaker_boost: true,
-        speed: 0.82,
-      },
-    }),
-  });
-  if (!response.ok) throw fail('ElevenLabs nu a putut genera vocea Norei.', 502);
-  return Buffer.from(await response.arrayBuffer());
+// The course's own tutor voice (Cartesia, per learning language). OpenAI is the
+// fallback, and it is told the course language instead of always Norwegian.
+const speechSettings = (input, dialogue = false) => {
+  const language = voiceLanguage();
+  const accent = language === catalogLearning.nb ? ' with a neutral eastern Norwegian accent' : '';
+  return { model: process.env.OPENAI_VOICE_TTS_MODEL || 'gpt-4o-mini-tts', voice: 'marin', input,
+    instructions: dialogue
+      ? `Speak clear ${language.name}${accent}, slowly and naturally. Read the entire input verbatim, from beginning to end. It contains a reply followed by a question: speak both parts and do not omit the final question.`
+      : `Speak clear ${language.name}${accent}, slowly and naturally. Read only the question.`,
+    speed: dialogue ? 0.82 : 0.9 };
 };
 
 const dialogueSpeech = async (input) => {
   try {
-    const elevenLabsAudio = await elevenLabsDialogueSpeech(input);
-    if (elevenLabsAudio) return { audio: elevenLabsAudio, provider: 'elevenlabs' };
+    const selection = lessonVoiceSelection(currentLanguages().learningLanguage, 'nora');
+    const { audio } = await lessonSpeech({ text: input, voice: 'nora', ...selection });
+    return { audio, provider: 'cartesia' };
   } catch (error) {
-    console.warn('voice-practice-elevenlabs-fallback', { kind: error.name, status: error.status || 502 });
+    console.warn('voice-practice-cartesia-fallback', { kind: error.name, status: error.status || 502 });
   }
-  return { audio: await speech(speechSettings(input, 'no', true)), provider: 'openai' };
+  return { audio: await speech(speechSettings(input, true)), provider: 'openai' };
 };
 
 const dialogueSpeechText = (session) => {
@@ -218,7 +199,7 @@ router.post('/question', wrap(async (req, res) => {
   const index = req.body.index;
   if (!Number.isInteger(index) || index < 0 || index > 2) throw fail('Întrebarea nu este validă.');
   const text = getPreparedQuestions(session.level, session.lessonId)[index];
-  const audio = await getQuestionAudio(speechSettings(text, 'no'), speech);
+  const audio = await getQuestionAudio(speechSettings(text), speech);
   res.json({ audioBase64: audio.toString('base64'), mimeType: 'audio/mpeg' });
 }));
 router.post('/speak', wrap(async (req, res) => {

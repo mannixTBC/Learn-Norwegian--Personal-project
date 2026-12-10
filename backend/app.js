@@ -31,9 +31,11 @@ app.get('/api/health', (req, res) => {
   res.json({ ok: true, message: 'NorvegiaTa API' });
 });
 
-app.use('/api/news', newsRouter);
-app.use('/api/translate', translateRouter);
-app.use('/api/speech', speechRouter);
+// Every route that spends a paid provider (news, translation, speech) needs an account.
+const { requireAuth } = require('./middleware/authSupabaseUser');
+app.use('/api/news', requireAuth, newsRouter);
+app.use('/api/translate', requireAuth, translateRouter);
+app.use('/api/speech', requireAuth, speechRouter);
 app.use('/api/lesson-speech', require('./lessonSpeechRoute'));
 app.use('/api/pronunciation', pronunciationRouter);
 app.use('/api/billing', billingRouter);
