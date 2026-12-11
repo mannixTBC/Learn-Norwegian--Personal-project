@@ -12,9 +12,22 @@ const active=()=>has(currentLanguages().learningLanguage);
 const phrase=text=>phrases[text][currentLanguages().learningLanguage];
 const meaning=text=>phrases[text][currentLanguages().supportLanguage];
 
+// A course on the curriculum engine already holds each lesson per support language.
+function curriculumLesson(source,level,id,s){
+  const lessons=source.levels[level]?.[s]||source.levels[level]?.ro;
+  const raw=Number.isInteger(id)&&lessons?.find(item=>item.id===id);
+  if(!raw)return null;
+  const [question,translation]=raw.conversationPrompts[0]||[raw.dialogue[0]?.[1],raw.dialogue[0]?.[2]];
+  const direction={title:raw.sectionTitle,phrases:raw.vocabulary.map(([text,gloss])=>[text,gloss]),scenario:question};
+  const directions=Object.fromEntries(['general','transport','hospitality','construction','healthcare','cleaning','retail','office','studies','family'].map(key=>[key,direction]));
+  return {uid:raw.uid,title:raw.title,sectionTitle:raw.sectionTitle,objectives:raw.objectives,vocabulary:raw.vocabulary.map(([text,gloss])=>[text,gloss]),
+    conversationPrompts:raw.conversationPrompts,dialogue:raw.dialogue,grammar:raw.grammar,production:raw.production,directions};
+}
 function lesson(level,id,activityId){
   const {learningLanguage,supportLanguage:s}=currentLanguages();
-  const data=course(learningLanguage)?.levels[level];
+  const source=course(learningLanguage);
+  if(source?.format==='curriculum')return curriculumLesson(source,level,id,s);
+  const data=source?.levels[level];
   if(!Number.isInteger(id)||id<1||!data?.lessons)return null;
   const raw=data.lessons[id-1];
   if(!raw)return null;
@@ -45,7 +58,14 @@ function openingFor(level){
 }
 function scenarioContext(id,level){
   const {learningLanguage,supportLanguage:s}=currentLanguages();
-  const data=course(learningLanguage)?.levels[level];
+  const source=course(learningLanguage);
+  if(source?.format==='curriculum'){
+    const lessons=source.levels[level]?.[s]||source.levels[level]?.ro;
+    const found=lessons?.find(item=>item.uid===id);
+    if(!found)throw Object.assign(new Error('Scenariu sau nivel invalid.'),{status:400});
+    return {scenario:{id,title:found.sectionTitle,opening:found.conversationPrompts[0]?.[0]||found.dialogue[0]?.[1],goals:found.objectives},difficulty:{level,turns:8}};
+  }
+  const data=source?.levels[level];
   const section=data?.sections?.find(item=>item.mission===id||item.id===id);
   if(!section)throw Object.assign(new Error('Scenariu sau nivel invalid.'),{status:400});
   const goals=section.goals.map(uid=>data.lessons.find(item=>item.uid===uid).forms[0].rule[s]);
