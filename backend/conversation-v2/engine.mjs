@@ -3,7 +3,7 @@ import {check, text, validateScenario} from './contract.mjs';
 export function validateCommand(command) {
   check(command && text(command.commandId, 100) && Number.isSafeInteger(command.expectedRevision)
     && command.expectedRevision >= 0, 'INVALID_COMMAND');
-  const fields = {turn: ['text', 'source'], help: ['kind'], finish: [],liveStart:[],liveTranscript:['messages']};
+  const fields = {turn: ['text', 'source'], help: ['kind'], finish: [],report: [],liveStart:[],liveTranscript:['messages']};
   check(Object.hasOwn(fields, command.type), 'INVALID_COMMAND');
   const allowed = ['type', 'commandId', 'expectedRevision', ...fields[command.type]];
   check(Object.keys(command).every(key => allowed.includes(key)), 'INVALID_COMMAND');
@@ -29,12 +29,15 @@ const pick = (list, seed) => list[[...seed].reduce((n, c) => (n * 31 + c.charCod
 const MEMORY_AGE = 90 * 24 * 60 * 60 * 1000;
 export function readMemory(value, now) {
   if (value === undefined || value === null) return undefined;
-  check(typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => ['notes', 'level'].includes(key)), 'INVALID_MEMORY');
+  if(value?.disabled===true)return {disabled:true,notes:[],level:''};
+  check(typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => ['notes', 'level', 'levelUpdatedAt'].includes(key)), 'INVALID_MEMORY');
   const notes = value.notes ?? [], level = value.level ?? '';
   check(Array.isArray(notes) && notes.length <= 8 && notes.every(note => note && typeof note === 'object'
     && Object.keys(note).every(key => ['text', 'updatedAt'].includes(key)) && text(note.text, 240) && Number.isSafeInteger(note.updatedAt)), 'INVALID_MEMORY');
   check(typeof level === 'string' && level.length <= 300, 'INVALID_MEMORY');
-  return {notes: notes.filter(note => note.updatedAt <= now && now - note.updatedAt < MEMORY_AGE).map(note => ({text: note.text.trim(), updatedAt: note.updatedAt})), level: level.trim()};
+  const stamp = value.levelUpdatedAt;
+  const recent = level.trim() && Number.isSafeInteger(stamp) && stamp <= now && now - stamp < MEMORY_AGE;
+  return {notes: notes.filter(note => note.updatedAt <= now && now - note.updatedAt < MEMORY_AGE).map(note => ({text: note.text.trim(), updatedAt: note.updatedAt})), level: recent ? level.trim() : '', ...(recent ? {levelUpdatedAt: stamp} : {})};
 }
 
 // Twelve hours: a learner can leave a conversation and resume it the same day.
@@ -86,6 +89,22 @@ export function validateAssessment(scenario, messages, rows) {
   // Drop any model fields beyond the explicit evidence contract.
   return scenario.criteria.map(c => {
     const row = rows.find(r => r.id === c.id);
+    // An assent can confirm a proposal but cannot demonstrate other skills.
+    // A one- or two-word fragment reused across three separate acts needs
+    // clarification. An actual confirmation is checked against its offer below.
+    const fragment = row.evidence.length===1 && row.evidence[0];
+    const assent = /^(?:ja|javisst|yes|yeah|ok(?:ay)?|oui|sí|si|sim|certo|sure|greit|absolutt|da|ja takk|yes please)[\s.!,?]*$/iu;
+    if (row.status==='met' && fragment && !assent.test(fragment.quote) &&
+        (fragment.quote.match(/[\p{L}\p{N}]+/gu)||[]).length<=2 &&
+        rows.filter(other=>other.status==='met' && other.evidence.some(ev=>
+          ev.messageId===fragment.messageId && ev.quote===fragment.quote)).length>=3) {
+      return {id:c.id,status:'missing',evidence:[],context:[]};
+    }
+    if (row.status === 'met' && row.evidence.every(ref => assent.test(ref.quote.trim()))) {
+      const proposal = c.requiresPartnerContext && row.context.some(ref =>
+        ! /^(?:hei|hi|hello|hallo|hola|ciao|hej|olá|bonjour|god morgen|good morning|guten tag|buenos días)[\s!.,?]*$/iu.test(ref.quote) && (ref.quote.match(/[\p{L}\p{N}]+/gu) || []).length >= 2);
+      if (!proposal) return {id: c.id, status: 'missing', evidence: [], context: []};
+    }
     const refs = key => row[key].map(r => ({messageId: r.messageId, quote: r.quote}));
     return {id: c.id, status: row.status, evidence: refs('evidence'), context: refs('context')};
   });
@@ -116,6 +135,37 @@ function feedbackFor(scenario, session, notes) {
     languageNotes:notes};
 }
 
+// Final report of a level test (levelCheck), asked for once after the test ends.
+// The model writes comments in supportLanguage; statuses and quoted evidence come
+// from the server's own assessment, never from the report.
+// Share of goals a final level test needs to pass. The app's result screen uses
+// the same value (src/features/studio/v2/levelTest.ts in the mobile repository).
+export const LEVEL_TEST_PASS_SHARE = 0.8;
+export const levelTestPassMark = total => Math.max(1, Math.ceil(total * LEVEL_TEST_PASS_SHARE));
+export const REPORT_SKILLS = ['vocabulary', 'grammar', 'coherence', 'register', 'interaction'];
+export const REPORT_RATINGS = ['strong', 'developing', 'needs_work', 'insufficient'];
+export function validateReport(scenario, session, report) {
+  check(report && typeof report === 'object' && !Array.isArray(report) && text(report.summary, 900), 'INVALID_REPORT');
+  const goals = report.goals, skills = report.skills, advice = report.recommendations;
+  check(Array.isArray(goals) && goals.length === scenario.criteria.length
+    && new Set(goals.map(g => g?.id)).size === goals.length
+    && scenario.criteria.every(c => goals.some(g => g?.id === c.id && text(g.comment, 500))), 'INVALID_REPORT');
+  check(Array.isArray(skills) && skills.length === REPORT_SKILLS.length
+    && new Set(skills.map(s => s?.id)).size === skills.length
+    && skills.every(s => REPORT_SKILLS.includes(s?.id) && REPORT_RATINGS.includes(s.rating) && text(s.comment, 500)), 'INVALID_REPORT');
+  check(Array.isArray(advice) && advice.length >= 1 && advice.length <= 3 && advice.every(a => text(a, 400)), 'INVALID_REPORT');
+  return {
+    summary: report.summary.trim(),
+    goals: scenario.criteria.map(c => {
+      const row = session.assessment.find(a => a.id === c.id);
+      return {id: c.id, status: row?.status || 'missing', comment: goals.find(g => g.id === c.id).comment.trim(),
+        evidence: row?.status === 'met' ? row.evidence[0]?.quote ?? null : null};
+    }),
+    skills: REPORT_SKILLS.map(id => {const s = skills.find(item => item.id === id); return {id, rating: session.turnCount < 3 ? 'insufficient' : s.rating, comment: s.comment.trim()};}),
+    recommendations: advice.map(a => a.trim()),
+  };
+}
+
 export function replayReceipt(session, command) {
   validateCommand(command);
   const receipt = session.receipts.find(r => r.commandId === command.commandId);
@@ -135,10 +185,16 @@ export function applyCommand({scenario, session, ownerId, command, evaluation, n
   check(scenario.id === session.scenarioId && scenario.version === session.scenarioVersion, 'SCENARIO_VERSION_MISMATCH');
   validateCommand(command);
   if (replayReceipt(session, command)) return structuredClone(session);
-  check(session.status === 'active', 'SESSION_ENDED');
+  if (command.type === 'report') check(session.status === 'completed', 'SESSION_ACTIVE');
+  else check(session.status === 'active', 'SESSION_ENDED');
   check(command.expectedRevision === session.revision, 'REVISION_CONFLICT');
   const next = structuredClone(session);
-  if(command.type==='liveStart'){
+  if (command.type === 'report') {
+    check(scenario.levelCheck === true, 'UNSUPPORTED_MODE');
+    check(session.turnCount > 0, 'EMPTY_LEVEL_TEST');
+    check(!session.feedback?.report, 'REPORT_EXISTS');
+    next.feedback = {...(session.feedback || feedbackFor(scenario, session, [])), report: validateReport(scenario, session, evaluation?.report)};
+  } else if(command.type==='liveStart'){
     check(session.mode==='live'&&!session.liveStarted,'INVALID_LIVE_STATE');next.liveStarted=true;
   } else if(command.type==='liveTranscript'){
     check(session.mode==='live'&&session.liveStarted,'INVALID_LIVE_STATE');
@@ -167,18 +223,24 @@ export function applyCommand({scenario, session, ownerId, command, evaluation, n
     check(session.mode!=='live','UNSUPPORTED_MODE');
     check(command.type === 'turn' && text(command.text, 1200) && ['text', 'voice'].includes(command.source), 'INVALID_TURN');
     check(text(evaluation?.reply, 1800), 'INVALID_REPLY');
-    next.messages.push({id: `user:${command.commandId}`, role: 'user', text: command.text});
+    next.messages.push({id: `user:${command.commandId}`, role: 'user', text: command.text, source: command.source});
     next.assessment = validateAssessment(scenario, next.messages, evaluation.criteria);
     const notes=validateLanguageNotes(evaluation.languageNotes ?? [],next.messages);
     const retained=(session.feedback?.languageNotes||[]).filter(old=>!notes.some(n=>n.messageId===old.messageId&&n.quote===old.quote));
-    next.feedback = feedbackFor(scenario,next,[...retained,...notes].slice(-12));
-    if (session.mode === 'free' && evaluation.memory) {
+    next.feedback = feedbackFor(scenario,next,[...retained,...notes].slice(session.mode==='free'?-60:-12));
+    if (session.mode === 'free' && !session.memory?.disabled && evaluation.memory) {
       const learned = evaluation.memory;
       check(Array.isArray(learned.notes) && learned.notes.length <= 2 && learned.notes.every(note => text(note, 240))
         && typeof learned.level === 'string' && learned.level.length <= 300, 'INVALID_AI_OUTPUT');
-      const fresh = learned.notes.map(note => note.trim());
-      const kept = (session.memory?.notes || []).filter(old => !fresh.some(note => note.toLowerCase() === old.text.toLowerCase()));
-      next.memory = {notes: [...kept, ...fresh.map(note => ({text: note, updatedAt: now}))].slice(-8), level: learned.level.trim() || session.memory?.level || ''};
+      // A model-generated paraphrase cannot become a durable personal fact.
+      const prior = readMemory(session.memory, now) || {notes: [], level: ''};
+      const fresh = [...new Set(learned.notes.map(note => note.trim()).filter(note =>
+        command.source === 'text' && command.text.trim() === note && note.length <= 100 &&
+        /^(?:jeg liker|jeg kan lide|i (?:like|love|enjoy)|ich mag|j'aime|j’aime|mi piace|me gusta|eu gosto de|jag gillar|ik hou van) [\p{L} '’-]+[.!]?$/iu.test(note)))];
+      const kept = prior.notes.filter(old => !fresh.some(note => note.toLowerCase() === old.text.toLowerCase()));
+      const profile = next.messages.filter(m => m.role === 'user').length >= 2 && learned.level.trim();
+      next.memory = {...prior, notes: [...kept, ...fresh.map(note => ({text: note, updatedAt: now}))].slice(-8),
+        ...(profile ? {level: profile, levelUpdatedAt: now} : {})};
     }
     if (evaluation.provenance) {
       check(text(evaluation.provenance.model,160) && text(evaluation.provenance.policyVersion,80), 'INVALID_EVALUATOR');

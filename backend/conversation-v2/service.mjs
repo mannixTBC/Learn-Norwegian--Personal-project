@@ -38,29 +38,39 @@ export function createConversationService({enabled = false, repository, catalog,
       return repository.delete(id, ownerId);
     },
     async dispatch(id, ownerId, command) {
-      const session = await read(id, ownerId);
+      let session = await read(id, ownerId);
       validateCommand(command);
       if (replayReceipt(session, command)) return sessionView(session);
-      check(session.status === 'active', 'SESSION_ENDED');
+      const report = command.type === 'report';
+      // The final report is written once; asking again returns it without a new call.
+      if (report && session.status === 'completed' && session.feedback?.report) return sessionView(session);
+      if (report) check(session.status === 'completed', 'SESSION_ACTIVE');
+      else check(session.status === 'active', 'SESSION_ENDED');
       check(command.expectedRevision === session.revision, 'REVISION_CONFLICT');
       check(session.receipts.length < 100, 'SESSION_COMMAND_LIMIT');
       const scenario = definition(session);
+      check(!report || scenario.levelCheck === true, 'UNSUPPORTED_MODE');
+      if (report) check(session.turnCount > 0, 'EMPTY_LEVEL_TEST');
       let lease;
       if (repository.reserve) {
         lease = await repository.reserve(id, ownerId, command);
         if (lease.replay) return sessionView(lease.snapshot);
+        // An explicit memory reset can land between read and reserve without
+        // changing the transcript revision. Only use the reserved snapshot.
+        if (lease.snapshot) session = lease.snapshot;
       }
       try {
         let evaluation;
         // An example sentence is generated under the same lease and quota as a turn.
         const example = command.type === 'help' && command.kind === 'example';
-        if (command.type === 'turn' || example) {
+        if (command.type === 'turn' || example || report) {
           check(session.mode!=='live' && !(example && scenario.kind==='free'),'UNSUPPORTED_MODE');
           check(typeof evaluate === 'function', 'EVALUATOR_UNAVAILABLE');
           const controller = new AbortController(); let timer;
+          const task = example ? {task: 'example'} : report ? {task: 'report'} : {};
           try {
             evaluation = await Promise.race([
-              Promise.resolve().then(() => evaluate({scenario: structuredClone(scenario), session: structuredClone(session), command: structuredClone(command), signal: controller.signal, ...(example ? {task: 'example'} : {})})),
+              Promise.resolve().then(() => evaluate({scenario: structuredClone(scenario), session: structuredClone(session), command: structuredClone(command), signal: controller.signal, ...task})),
               new Promise((_, reject) => {timer = setTimeout(() => {controller.abort(); reject(new ConversationError('EVALUATION_TIMEOUT'));}, evaluationTimeoutMs);}),
             ]);
           } finally {clearTimeout(timer);}

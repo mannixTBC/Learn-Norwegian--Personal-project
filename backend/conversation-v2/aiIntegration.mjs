@@ -37,9 +37,10 @@ export function createAiEvaluatorForRequest({enabled=false,getClient,getSettings
       // before doing best-effort durable accounting. Bound any injected adapter.
       let timer;
       try {
-        await Promise.race([Promise.resolve().then(()=>recordUsage(req,usage)),new Promise((_,reject)=>{
+        const result=await Promise.race([Promise.resolve().then(()=>recordUsage(req,usage)),new Promise((_,reject)=>{
           timer=setTimeout(()=>reject(new Error('Usage recording timed out')),1500);
         })]);
+        if(result?.recorded===false && result.source!=='none')throw new Error('Usage not recorded');
       } catch {try{onAccountingError({code:'V2_USAGE_RECORDING_FAILED'});}catch{}}
       finally {clearTimeout(timer);}
     }

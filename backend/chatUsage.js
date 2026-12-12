@@ -173,6 +173,7 @@ const consumeChatQuota = async (req) => {
     return req.chatQuotaResult={allowed:true,remaining:null,limit:null,source:'android-test'};
   }
   reserveLocalGuard(req);
+  req.chatQuotaDay = utcDay();
 
   try {
     const result = await consumeDurableQuota(req);
@@ -209,6 +210,20 @@ const safeCount = (value) => {
   if (!Number.isFinite(parsed) || parsed <= 0) return 0;
   return Math.min(Math.trunc(parsed), 5_000_000);
 };
+
+// Per-request idempotence covers both evaluator and persistence failures.
+async function refundChatQuota(req, client) {
+  const result = req.chatQuotaResult;
+  if (!result?.allowed || req.chatQuotaRefunded || result.source === 'android-test') return;
+  req.chatQuotaRefunded = true;
+  if (result.source === 'local-memory') {
+    const row = localDailyUsage.get(`${actorId(req)}:${req.chatQuotaDay}`);
+    if (row) row.requests = Math.max(0, row.requests - 1);
+    return;
+  }
+  const {data,error} = await client.rpc('nl_refund_chat_request',{p_owner:req.userId,p_day:req.chatQuotaDay});
+  if (error || data !== true) throw serviceError();
+}
 
 const normalizeUsage = (usage) => ({
   promptTokens: safeCount(usage?.prompt_tokens),
@@ -268,6 +283,7 @@ const resetForTests = () => {
 module.exports = {
   consumeChatQuota,
   recordChatUsage,
+  refundChatQuota,
   // Small pure/test hooks; production callers should use only the two methods above.
   __test: { normalizeUsage, resetForTests },
 };

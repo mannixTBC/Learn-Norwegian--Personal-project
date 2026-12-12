@@ -47,7 +47,7 @@ const mapStatus = (raw) => {
 
 const exemptStatus = () => mapStatus({ premium: true, premiumUntil: null });
 
-const createFreeAccess = ({ client, isExempt = isAndroidTestUser } = {}) => {
+const createFreeAccess = ({ client, isExempt = isAndroidTestUser, voiceMinutes = false } = {}) => {
   // Fail closed: any Supabase error means the allowance cannot be proven.
   const rpc = async (name, args) => {
     let response;
@@ -89,7 +89,12 @@ const createFreeAccess = ({ client, isExempt = isAndroidTestUser } = {}) => {
     if (isExempt(req)) return exemptStatus();
     const raw = await rpc('free_allowance_status', { p_user: req.userId });
     if (!raw || typeof raw !== 'object') throw new AccessUnavailableError();
-    return mapStatus(raw);
+    const status = mapStatus(raw);
+    if (voiceMinutes && status.premium) {
+      try { status.voiceMinutes = await rpc('nl_meter_voice', {p_owner:req.userId,p_action:'status'}); }
+      catch { console.warn('LIVE_MINUTES_STATUS_FAILED'); }
+    }
+    return status;
   };
 
   return { check, consume, release, require: requireAccess, status };
@@ -102,7 +107,7 @@ const getFreeAccess = () => {
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
     if (!url || !key) throw new AccessUnavailableError();
     const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-    instance = createFreeAccess({ client });
+    instance = createFreeAccess({ client, voiceMinutes:true });
   }
   return instance;
 };

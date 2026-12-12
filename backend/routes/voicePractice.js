@@ -191,7 +191,7 @@ router.post('/start', wrap(async (req, res) => {
   if (!questions) throw fail('Lecția sau direcția selectată nu este validă.');
   if (!isAndroidTestUser(req)&&starts.has(req.userId)) throw fail('Așteaptă un minut înainte de a porni altă practică vocală.', 429);
   if(!isAndroidTestUser(req))starts.set(req.userId, Date.now());
-  const session = { kind: 'session', id: crypto.randomUUID(), owner: owner(req), level, lessonId, pathId, expires: Date.now() + 10 * 60_000 };
+  const session = { kind: 'session', id: crypto.randomUUID(), owner: owner(req), level, lessonId, pathId, expires: Date.now() + 15 * 60_000 };
     res.json({ sessionToken: sign(await require('../courseRuntime.cjs').prepareCourseSession(req,session,'information')), questions, expiresAt: session.expires });
 }));
 router.post('/question', wrap(async (req, res) => {

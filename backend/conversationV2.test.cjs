@@ -11,8 +11,11 @@ test('live quota releases the text lease on success and failure without recordin
 });
 test('production mount exposes only the V2 catalog, requires auth and bounds session creation',async()=>{
  process.env.CONVERSATION_V2_ENABLED='true';process.env.VITE_SUPABASE_URL='https://example.supabase.co';process.env.SUPABASE_SERVICE_ROLE_KEY='test-server-key';
- const app=express();let cleanup=0;
- const client={rpc:()=>{throw Error('Unexpected database write');},from:table=>{assert.equal(table,'nl_conversation_v2_sessions');return {delete:()=>({lt:(column,cutoff)=>{assert.equal(column,'expires_at');assert.ok(Date.parse(cutoff)<Date.now()-29*86400000);return {abortSignal:async()=>{cleanup++;return {error:null};}};}})};}};
+ const app=express();let cleanup=0,voiceCleanup=0;
+ const client={rpc:(name,args)=>{
+   assert.equal(name,'nl_purge_expired_voice_sessions');assert.deepEqual(args,{});
+   return {abortSignal:async()=>{voiceCleanup++;return {error:null};}};
+ },from:table=>{assert.equal(table,'nl_conversation_v2_sessions');return {delete:()=>({lt:(column,cutoff)=>{assert.equal(column,'expires_at');assert.ok(Date.parse(cutoff)<Date.now()-29*86400000);return {abortSignal:async()=>{cleanup++;return {error:null};}};}})};}};
  const authenticate=(req,res,next)=>{if(!req.headers.authorization)return res.status(401).json({code:'AUTH_REQUIRED'});req.userId='11111111-1111-4111-8111-111111111111';next();};
  assert.equal(mount(app,express,{client,authenticate}),true);
  const server=app.listen(0);await new Promise(r=>server.once('listening',r));const url=`http://127.0.0.1:${server.address().port}/api/conversations/v2`;
@@ -49,7 +52,7 @@ test('production mount exposes only the V2 catalog, requires auth and bounds ses
    const result=await fetch(url+'/sessions',{method:'POST',headers:{Authorization:'test','Content-Type':'application/json'},body:'{}'});
    assert.equal(result.status,i===10?429:400);
   }
-  assert.equal(cleanup,1);
+  assert.equal(cleanup,1);assert.equal(voiceCleanup,1);
  }finally{await new Promise(r=>server.close(r));}
 });
 async function trialHarness({checkReason='available',consumeReason='trial',failure}={}){
@@ -172,7 +175,10 @@ test('the production mount passes access through to the V2 router',async()=>{
  const calls=[];
  const access={check:async(req,feature)=>{calls.push(['check',feature]);return {allowed:false,reason:'used'};},
   consume:async()=>{throw Error('Unexpected consume');},release:async()=>{}};
- const client={rpc:()=>{throw Error('Unexpected database call');},from:()=>({delete:()=>({lt:()=>({abortSignal:async()=>({error:null})})})})};
+ const client={rpc:name=>{
+   assert.equal(name,'nl_purge_expired_voice_sessions');
+   return {abortSignal:async()=>({error:null})};
+ },from:()=>({delete:()=>({lt:()=>({abortSignal:async()=>({error:null})})})})};
  const authenticate=(req,res,next)=>{req.userId='11111111-1111-4111-8111-111111111111';next();};
  const app=express();assert.equal(mount(app,express,{client,authenticate,access}),true);
  const server=app.listen(0);await new Promise(r=>server.once('listening',r));

@@ -1,4 +1,5 @@
 // Server only. Never import this module into the Expo application.
+const {verifiedAudio}=require('./verifiedAudio');
 const fail = (message, status, code) => Object.assign(new Error(message), { status, code });
 const languages = new Set(['no', 'en', 'de', 'fr', 'ro', 'pl', 'uk', 'sv', 'da']);
 const audioTypes = new Set(['audio/mp4', 'audio/webm', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mpeg']);
@@ -72,6 +73,8 @@ async function transcribeDeepgram({ audio, mimeType, language = 'no', detectLang
     if (detectLanguages.length) for (const code of new Set(detectLanguages.map(languageCode))) url.searchParams.append('detect_language', code);
     else url.searchParams.set('detect_language', 'true');
   } else url.searchParams.set('language', languageCode(language));
+  // Detect-languages calls are the existing signed two-minute lesson exercise.
+  const {wav,seconds}=await verifiedAudio(audio,Array.isArray(detectLanguages)?121:60.25,signal);
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (signal?.aborted) abort();
@@ -80,8 +83,8 @@ async function transcribeDeepgram({ audio, mimeType, language = 'no', detectLang
   try {
     const response = await fetchImpl(url.toString(), {
       method: 'POST', signal: controller.signal,
-      headers: { Authorization: `Token ${key}`, 'Content-Type': mimeType, Accept: 'application/json' },
-      body: audio,
+      headers: { Authorization: `Token ${key}`, 'Content-Type': 'audio/wav', Accept: 'application/json' },
+      body: wav,
     });
     if (!response.ok) {
       if (response.status === 429) throw fail('Transcrierea este ocupată. Încearcă din nou peste puțin timp.', 429, 'STT_RATE_LIMIT');
@@ -89,7 +92,7 @@ async function transcribeDeepgram({ audio, mimeType, language = 'no', detectLang
       throw fail('Nu am putut transcrie înregistrarea. Încearcă din nou.', 502, 'STT_PROVIDER_ERROR');
     }
     const payload = await response.json().catch(() => null);
-    return normalizeTranscript(payload, Array.isArray(detectLanguages) ? null : languageCode(language));
+    return {...normalizeTranscript(payload, Array.isArray(detectLanguages) ? null : languageCode(language)),duration:seconds};
   } catch (error) {
     if (error.status) throw error;
     throw fail(controller.signal.aborted ? 'Transcrierea a durat prea mult. Încearcă din nou.' : 'Serviciul de transcriere nu răspunde momentan.',

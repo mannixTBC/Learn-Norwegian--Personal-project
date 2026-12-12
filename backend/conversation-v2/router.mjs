@@ -5,6 +5,7 @@ import {supportedPair} from './languages.mjs';
 
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const statuses = {SESSION_NOT_FOUND:404, SESSION_EXPIRED:410, SESSION_EXISTS:409, SESSION_ENDED:409,
+  SESSION_ACTIVE:409, REPORT_EXISTS:409, EMPTY_LEVEL_TEST:409, INVALID_REPORT:502,
   REVISION_CONFLICT:409, IDEMPOTENCY_CONFLICT:409, SESSION_BUSY:409, LEASE_LOST:409,
   V2_DISABLED:404, EVALUATOR_UNAVAILABLE:503, DATABASE_UNAVAILABLE:503, EVALUATION_TIMEOUT:504,
   SESSION_COMMAND_LIMIT:429,V2_QUOTA_EXCEEDED:429,V2_QUOTA_UNAVAILABLE:503,
@@ -24,7 +25,7 @@ export function featureFor(session, definition) {
 }
 
 // Mount before the backend's broad JSON parser. No caller-supplied owner or evaluation.
-export function createConversationRouter({express, enabled = false, requireAuth, serviceForRequest, catalog,issueLiveToken,canSaveLiveTranscript,access}) {
+export function createConversationRouter({express, enabled = false, requireAuth, serviceForRequest, catalog,forgetMemory,issueLiveToken,canSaveLiveTranscript,access,meterVoice,refundQuota}) {
   check(typeof requireAuth === 'function' && typeof serviceForRequest === 'function', 'INVALID_ROUTER_CONFIG');
   const router = express.Router();
   router.use((req,res,next) => {res.set('Cache-Control','no-store');
@@ -35,7 +36,12 @@ export function createConversationRouter({express, enabled = false, requireAuth,
     next();
   });
   router.use(express.json({limit:'16kb', strict:true}));
-  const wrap = fn => async (req,res,next) => {try {await fn(req,res);} catch(error) {next(error);}};
+  const wrap = fn => async (req,res,next) => {try {await fn(req,res);} catch(error) {
+    if(req.chatQuotaResult?.allowed && !req.chatQuotaRefunded && refundQuota){
+      try{await refundQuota(req);}catch{console.warn('V2_QUOTA_REFUND_FAILED');}
+    }
+    next(error);
+  }};
   const service = req => serviceForRequest(req);
   const sessionId = req => {check(uuid(req.params.id),'INVALID_SESSION_ID');return req.params.id;};
   const definitionOf = s => catalog.find(d => d.id === s.scenarioId && d.version === s.scenarioVersion);
@@ -50,6 +56,11 @@ export function createConversationRouter({express, enabled = false, requireAuth,
     const current = await service(req).resume(id, req.userId);
     return featureFor(current, definitionOf(current));
   };
+  router.delete('/memory',wrap(async(req,res)=>{
+    check(req.body?.ownerId===req.userId,'INVALID_COMMAND');
+    check(await forgetMemory?.(req.userId)===true,'DATABASE_UNAVAILABLE');
+    res.json({cleared:true});
+  }));
   router.get('/catalog', wrap(async(req,res) => {
     const learning=req.query.learningLanguage||'nb';
     check(supportedPair(learning,req.query.supportLanguage),'INVALID_LANGUAGE');
@@ -86,31 +97,75 @@ export function createConversationRouter({express, enabled = false, requireAuth,
   router.get('/sessions/:id', wrap(async(req,res) => res.json(await service(req).resume(sessionId(req),req.userId))));
   router.post('/sessions/:id/live-token',wrap(async(req,res)=>{
     check(typeof issueLiveToken==='function','EVALUATOR_UNAVAILABLE');
-    check(req.body&&Object.keys(req.body).length===1&&Number.isSafeInteger(req.body.expectedRevision),'INVALID_COMMAND');
+    const body=req.body,broker=issueLiveToken.serverNegotiated;
+    const probe=broker&&body?.transport==='livekit';
+    check(body&&Number.isSafeInteger(body.expectedRevision)&&body.expectedRevision>=0,'INVALID_COMMAND');
+    if(broker&&!probe){
+      check(Object.keys(body).length===2&&typeof body.sdp==='string'&&/^v=0\r?\n/.test(body.sdp)&&body.sdp.length<=14000,'INVALID_COMMAND');
+    }else{
+      check(Object.keys(body).every(key=>key==='expectedRevision'||key==='transport')
+        &&(!Object.hasOwn(body,'transport')||body.transport==='livekit'),'INVALID_COMMAND');
+    }
     const id=sessionId(req),svc=service(req),current=await svc.resume(id,req.userId);
     check(current.mode==='live'&&!current.liveStarted,'INVALID_LIVE_STATE');
+    check(current.revision===body.expectedRevision,'REVISION_CONFLICT');
+    if(probe)return res.json({transport:'realtime-server'});
     // The Live trial is drawn before the claim, so a denied account keeps the session unclaimed.
     const reason=access?await allow(req,'consume','live_trial',id):null;
-    let token;
+    const trial=!!access&&reason!=='premium';
+    let token,usage;
     try {
       // Persist a one-shot claim before minting. Neither retries nor a second device can mint twice.
       const claimed=await svc.dispatch(id,req.userId,{type:'liveStart',commandId:randomUUID(),expectedRevision:req.body.expectedRevision});
-      token=await issueLiveToken(req,claimed,definitionOf(claimed));
+      if(meterVoice){
+        usage=await meterVoice(req,id,'reserve',trial);
+        check(Number.isSafeInteger(usage.maxSeconds)&&usage.maxSeconds>=0,'V2_QUOTA_UNAVAILABLE');
+        if(!usage.maxSeconds)return res.status(429).json({code:'V2_QUOTA_EXCEEDED',reason:'limit',renewsOn:usage.periodEnd});
+      }
+      const seconds=usage?.maxSeconds??(access?(trial?180:1200):600);
+      const confirm=usage&&broker?async()=>{
+        const active=await meterVoice(req,id,'feedback');
+        check(!active.missing&&active.durationSeconds==null,'INVALID_LIVE_STATE');
+      }:undefined;
+      token=await issueLiveToken(req,claimed,definitionOf(claimed),seconds,confirm);
     } catch(error) {
+      if(usage?.maxSeconds)await meterVoice(req,id,'cancel').catch(()=>console.warn('LIVE_USAGE_CANCEL_FAILED'));
       if(reason==='trial')await access.release(req,'live_trial',id);
       throw error;
     }
     if(!access)return res.json(token);
-    const trial=reason!=='premium';
-    res.json({...token,trial,maxSeconds:trial?180:1200});
+    res.json({...token,trial,maxSeconds:usage?.maxSeconds??(trial?180:1200),
+      ...(usage?{metered:true,renewsOn:usage.periodEnd}:{})});
   }));
-  for (const [route,type] of [['turns','turn'],['help','help'],['finish','finish'],['live-transcript','liveTranscript']]) {
+  router.post('/sessions/:id/live-usage',wrap(async(req,res)=>{
+    const id=sessionId(req),action=req.body?.action;
+    check(meterVoice && ['connect','cancel','finish'].includes(action),'INVALID_COMMAND');
+    if(action!=='connect')await issueLiveToken?.end?.(req.userId,id);
+    const usage=await meterVoice(req,id,action);
+    check(!usage.missing,'SESSION_NOT_FOUND');
+    if(usage.releaseTrial)await access?.release(req,'live_trial',id);
+    res.json({durationSeconds:usage.durationSeconds});
+  }));
+  router.get('/sessions/:id/live-feedback',wrap(async(req,res)=>{
+    const id=sessionId(req),session=await service(req).resume(id,req.userId);
+    check(session.mode==='live','INVALID_LIVE_STATE');
+    if(!meterVoice||session.status!=='completed')return res.json({feedback:null});
+    const usage=await meterVoice(req,id,'feedback');
+    if(!usage.durationSeconds)return res.json({feedback:null});
+    // No text in the meter. The client adds a localized exercise, including
+    // for calls where the learner opted out of transcript storage.
+    const turns=session.messages.filter(message=>message.role==='user').length;
+    res.json({feedback:{language:session.learningLanguage,achieved:[],languageNotes:[],next:'',
+      durationSeconds:usage.durationSeconds,turns,summaryOnly:true}});
+  }));
+  for (const [route,type] of [['turns','turn'],['help','help'],['finish','finish'],['report','report'],['live-transcript','liveTranscript']]) {
     router.post(`/sessions/:id/${route}`, wrap(async(req,res) => {
       if(type==='liveTranscript')check(await canSaveLiveTranscript?.(req.userId),'UNSUPPORTED_TRANSCRIPT_STORAGE');
       check(req.body && !Object.hasOwn(req.body,'type'),'INVALID_COMMAND');
       const command = {...req.body,type}; validateCommand(command);
-      const id = sessionId(req), feature = type==='liveTranscript' ? null : await sessionFeature(req,id);
-      // Turns and example help call the AI provider; other help and finish only need the trial open.
+      const id = sessionId(req), feature = type==='liveTranscript' || type==='report' ? null : await sessionFeature(req,id);
+      // A report is limited by the service to a completed level test. Like its turns,
+      // it uses AI quota without consuming the trial for a practical scenario.
       const callsProvider = type==='turn' || (type==='help' && command.kind==='example');
       if (!feature || !callsProvider) {
         if (feature) await allow(req,'check',feature,id);

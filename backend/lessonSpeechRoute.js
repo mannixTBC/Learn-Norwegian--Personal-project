@@ -17,20 +17,24 @@ router.use(requireAuth, (req, res, next) => (allowCall(req.userId, isAndroidTest
 
 // Lesson audio has its own validated course catalog. It does not publish or
 // unlock AI tutors for language pairs whose tutoring adapters are not released.
-router.get('/', async (req, res, next) => {
+const speak = async (req, res, next) => {
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   try {
-    const {text, voice, learningLanguage} = req.query;
+    const input = req.method === 'POST' ? req.body : req.query;
+    const {text, voice, learningLanguage} = input || {};
     const selection = lessonVoiceSelection(learningLanguage, voice);
     const result = await lessonSpeech({text, voice, ...selection,
-      stream: req.query.stream === '1', signal: controller.signal});
+      stream: req.method === 'GET' && req.query.stream === '1', signal: controller.signal});
     res.set(result.headers);
+    if (req.method === 'POST') res.set('Cache-Control', 'private, no-store');
     if (result.stream) await pipeline(result.stream, res);
     else res.send(result.audio);
   } catch (error) {
     if (!res.headersSent) next(error);
     else res.destroy();
   }
-});
+};
+router.get('/', speak);
+router.post('/', express.json({limit:'16kb'}), speak);
 module.exports = router;

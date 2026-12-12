@@ -2,7 +2,7 @@ const {createClient}=require('@supabase/supabase-js');
 const {mountConversationV2}=require('./conversation-v2/mount.mjs');
 const {pilotScenarios}=require('./conversation-v2/pilot.mjs');
 const {requireAuth}=require('./middleware/authSupabaseUser');
-const {consumeChatQuota,recordChatUsage}=require('./chatUsage');
+const {consumeChatQuota,recordChatUsage,refundChatQuota}=require('./chatUsage');
 const {getFreeAccess}=require('./freeAccess');
 
 const createLiveQuota=(consume,release)=>async req=>{try{await consume(req);}finally{await release(req,null);}};
@@ -27,19 +27,31 @@ function mount(app,express,dependencies={}){
  // concurrency lease immediately; live audio usage is not text-token usage.
  const liveQuota=createLiveQuota(consumeChatQuota,recordChatUsage);
  mountConversationV2(app,{enabled:true,express,requireAuth:auth,client,catalog:pilotScenarios,
-  // One-time trials for situations, free dialogue and Live; Premium is unlimited.
+  meterVoice:async (req,id,action,trial=false)=>{
+   const {data,error}=await client.rpc('nl_meter_voice',{p_owner:req.userId,p_action:action,p_session:id,p_trial:trial});
+   if(error||!data)throw new Error('LIVE_USAGE_UNAVAILABLE');
+   return data;
+  },
   access:dependencies.access||getFreeAccess(),
   canSaveLiveTranscript:async owner=>{const {data,error}=await client.from('voice_transcript_preferences').select('improvement_consent').eq('user_id',owner).maybeSingle();if(error)throw error;return data?.improvement_consent===true;},
   ai:{enabled:process.env.CONVERSATION_V2_AI_ENABLED==='true',getClient:require('./openai').getOpenAI,
-   getSettings:()=>require('./textModel').textModelSettings('chat'),consumeQuota:consumeChatQuota,recordUsage:recordChatUsage,
+   getSettings:()=>require('./textModel').textModelSettings('chat'),consumeQuota:consumeChatQuota,recordUsage:recordChatUsage,refundQuota:req=>refundChatQuota(req,client),
    onAccountingError:event=>console.warn(event.code),onTiming:event=>console.info(JSON.stringify({event:'v2_provider_timing',...event}))},
   live:{enabled:process.env.CONVERSATION_V2_LIVE_ENABLED==='true',getApiKey:()=>process.env.OPENAI_API_KEY,
    model:process.env.OPENAI_REALTIME_MODEL||'gpt-realtime',consumeQuota:liveQuota}});
- // V2 data only; new sessions are inaccessible after expiry and retained for
- // 30 days for recovery/diagnosis, then removed with their command records.
- const cleanup=async()=>{try{
+ // Drop expired dictated sessions first. Keep the existing fallback for other sessions.
+ const cleanup=async()=>{
+  try{
+   const {error}=await client.rpc('nl_purge_expired_voice_sessions',{}).abortSignal(AbortSignal.timeout(10000));
+   if(error)console.warn('V2_VOICE_CLEANUP_FAILED');
+  }catch{console.warn('V2_VOICE_CLEANUP_FAILED');}
+  try{
   const {error}=await client.from('nl_conversation_v2_sessions').delete().lt('expires_at',new Date(Date.now()-30*86400000).toISOString()).abortSignal(AbortSignal.timeout(10000));
   if(error)console.warn('V2_RETENTION_CLEANUP_FAILED');
+   if(!dependencies.client){
+    const {error:usageError}=await client.from('nl_live_usage').delete().lt('reserved_at',new Date(Date.now()-62*86400000).toISOString()).abortSignal(AbortSignal.timeout(10000));
+    if(usageError)console.warn('LIVE_USAGE_CLEANUP_FAILED');
+   }
  }catch{console.warn('V2_RETENTION_CLEANUP_FAILED');}};
  void cleanup();setInterval(cleanup,6*3600000).unref();
  return true;
