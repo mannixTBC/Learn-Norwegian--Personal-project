@@ -1,0 +1,31 @@
+.course-library { --pine: #185348; --line: #d4e4df; color: #133c37; margin: 0 auto; width: min(100%, 1120px); padding: clamp(18px, 4vw, 50px) 18px 70px; overflow-wrap: anywhere; line-height: 1.6; }
+.course-library h1, .course-library h2, .course-library h3 { color: var(--pine); font-weight: 700; line-height: 1.25; margin: 0 0 .65em; }
+.course-library h1 { font-size: clamp(28px, 4vw, 42px); }
+.course-library h2 { font-size: clamp(22px, 3vw, 32px); }
+.course-library h3 { font-size: 20px; }
+.course-library .cl-filters { display: grid; grid-template-columns: 2fr 2fr 1fr; gap: 12px; padding: 20px; background: #e5f3ee; border-radius: 16px; margin: 20px 0; }
+.course-library label { margin: 0; font-weight: 600; color: var(--pine); }
+.course-library select, .course-library button { background: white; color: var(--pine); border: 1px solid #afcbc2; padding: 10px 14px; border-radius: 10px; min-height: 44px; cursor: pointer; font: inherit; line-height: 1.4; }
+.course-library select { margin-top: 4px; width: 100%; }
+.course-library .cl-body { display: grid; grid-template-columns: minmax(210px, 1fr) minmax(0, 2.5fr); gap: 24px; align-items: start; }
+.course-library .cl-picker { position: sticky; top: 94px; max-height: calc(100vh - 120px); overflow: auto; padding: 3px; }
+.course-library .cl-picker button { display: block; width: 100%; border-color: transparent; margin-bottom: 4px; text-align: start; }
+.course-library .cl-picker button:hover, .course-library button:hover { background: #edf6f3; }
+.course-library button[aria-current="true"], .course-library .cl-primary { color: white; background: var(--pine); }
+.course-library :focus-visible { outline: 3px solid #c47721; outline-offset: 2px; }
+.course-library article { padding: clamp(15px, 3vw, 32px); background: white; border-radius: 16px; border: 1px solid var(--line); scroll-margin-top: 100px; }
+.course-library small { color: #4b6d66; font-size: .9em; }
+.course-library details { padding: 15px 0; border-top: 1px solid var(--line); }
+.course-library summary { cursor: pointer; font-weight: 700; color: var(--pine); font-size: 1.12em; }
+.course-library summary + * { margin-top: 14px; }
+.course-library .cl-item { padding: 10px 0; border-bottom: 1px solid #edf4f2; }
+.course-library .cl-item:last-child { border: 0; }
+.course-library .cl-item > * { display: block; }
+.course-library .cl-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; padding-top: 18px; }
+.course-library .cl-mobile { display: none; }
+@media (max-width: 740px) {
+ .course-library .cl-filters { grid-template-columns: minmax(0, 1fr) 94px; padding: 14px; }
+ .course-library .cl-filters label:first-child, .course-library .cl-mobile { display: block; grid-column: 1/-1; }
+ .course-library .cl-body { display: block; }
+ .course-library .cl-picker { display: none; }
+}

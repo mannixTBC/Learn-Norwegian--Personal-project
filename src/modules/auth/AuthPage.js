@@ -29,6 +29,7 @@ const AuthPage = () => {
   const location = useLocation();
   const {
     initializing,
+    user,
     isAuthenticated,
     passwordRecovery,
     login,
@@ -41,6 +42,7 @@ const AuthPage = () => {
   const params = new URLSearchParams(location.search);
   const requestedRedirect = params.get('redirect');
   const destination = requestedRedirect && requestedRedirect.startsWith('/') ? requestedRedirect : '/dashboard';
+  const needsAccount = destination === '/cursuri' && user?.isGuest;
   const [mode, setMode] = useState(params.get('recovery') === '1' ? 'recovery' : 'login');
   const [form, setForm] = useState({ name: '', email: '', password: '', confirmPassword: '' });
   const [error, setError] = useState('');
@@ -57,8 +59,8 @@ const AuthPage = () => {
   }, [passwordRecovery]);
 
   useEffect(() => {
-    if (!initializing && isAuthenticated && mode !== 'recovery' && !passwordRecovery) history.replace(destination);
-  }, [destination, history, initializing, isAuthenticated, mode, passwordRecovery]);
+    if (!initializing && isAuthenticated && !needsAccount && mode !== 'recovery' && !passwordRecovery) history.replace(destination);
+  }, [destination, history, initializing, isAuthenticated, mode, needsAccount, passwordRecovery]);
 
   const update = (field, value) => setForm((current) => ({ ...current, [field]: value }));
   const clearFeedback = () => { setError(''); setSuccess(''); };
@@ -124,7 +126,7 @@ const AuthPage = () => {
     clearFeedback();
     setSubmitting(true);
     try {
-      await loginWithGoogle();
+      await loginWithGoogle(destination);
     } catch (authError) {
       setError(authError.message);
       setSubmitting(false);

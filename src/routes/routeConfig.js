@@ -59,8 +59,16 @@ const WordPractice = () => <PracticeGame game="word" />;
 const ListeningPractice = () => <ActivityGame key="listen" game="listen" />;
 const WorkMissions = ConversationStudio;
 
+const Library = React.lazy(() => import('../modules/lessons/CourseLibrary'));
+const CourseLibrary = () => (
+  <React.Suspense fallback={<p role="status">Se încarcă…</p>}>
+    <Library />
+  </React.Suspense>
+);
+
 /** Rutele aplicației, ordonate după secțiune */
 const routes = [
+  { path: '/cursuri', exact: true, component: CourseLibrary, protected: true },
   { path: '/recapitulare-activa', exact: true, component: ActiveRecall, protected: true },
   { path: '/gramatica', exact: true, component: GrammarPage, protected: true },
   { path: '/recapitulare-azi', exact: true, component: RecapHub, protected: true },

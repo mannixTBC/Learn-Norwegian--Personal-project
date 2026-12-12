@@ -163,11 +163,11 @@ export const AuthProvider = ({ children }) => {
     return guestUser;
   };
 
-  const loginWithGoogle = async () => {
+  const loginWithGoogle = async (destination) => {
     ensureSupabase();
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: authRedirectUrl('/dashboard') },
+      options: { redirectTo: authRedirectUrl(destination === '/cursuri' ? '/cursuri' : '/dashboard') },
     });
     if (error) throw new Error(authMessage(error));
   };

@@ -9,6 +9,7 @@ import { isInstalledAppView } from '../../../services/appExperience';
 
 const navigation = [
   { to: '/invata', label: 'Învață' },
+  { to: '/cursuri', label: 'Cursuri' },
   { to: '/descopera', label: 'Descoperă', appSecondary: true },
   { to: '/viata-in-norvegia', label: ui('ui_cea9aa1d0028ee59'), appSecondary: true },
 ];
