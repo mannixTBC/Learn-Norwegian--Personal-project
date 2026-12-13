@@ -49,14 +49,14 @@ const isSupabaseServerConfigured = () => Boolean(supabaseAdmin);
  * Atașează `req.userId` și `req.userEmail` la cerere.
  */
 const requireAuth = async (req, res, next) => {
-  if (!supabaseAdmin) {
-    return res.status(503).json({ error: 'Autentificarea nu este configurată pe server.' });
-  }
-
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   if (!token) {
     return res.status(401).json({ error: 'Lipsește token-ul de autentificare.' });
+  }
+
+  if (!supabaseAdmin) {
+    return res.status(503).json({ error: 'Autentificarea nu este configurată pe server.' });
   }
 
   try {

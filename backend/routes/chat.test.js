@@ -41,6 +41,12 @@ openai.getOpenAI = () => ({
       create: async (request, options) => {
         providerCalls.push(request);
         providerOptions.push(options);
+        if(providerMode==='practice'){
+          const data=JSON.parse(request.messages.at(-1).content);
+          const body=data.turns?{question:data.done?'':'Hva gjør du på dag '+(data.turns.length+1)+'?',feedback:data.turns.length?'Ai folosit expresia.':'',used:true}:
+            {answer:'Jeg får ikke låst døren.',translation:'Nu pot încuia ușa.'};
+          return {choices:[{finish_reason:'stop',message:{content:JSON.stringify(body)}}]};
+        }
         if (providerMode === 'throw') throw new Error('upstream failed');
         if (providerMode === 'refusal') return {
           choices: [{ finish_reason: 'stop', message: { refusal: 'refused', content: '' } }],
@@ -53,7 +59,7 @@ openai.getOpenAI = () => ({
         if (providerMode === 'reject') return {
           choices: [{
             finish_reason: 'stop',
-            message: { content: JSON.stringify({ correctionConfidence: 'none', complete: false, evidence: [], coveredQuestions: [],
+            message: { content: JSON.stringify({ coach:null, correctionConfidence: 'none', complete: false, evidence: [], coveredQuestions: [],
               understood: false,
               intent: 'unclear',
               advanceTurn: false,
@@ -73,7 +79,7 @@ openai.getOpenAI = () => ({
         if (providerMode === 'stay') return {
           choices: [{
             finish_reason: 'stop',
-            message: { content: JSON.stringify({ correctionConfidence: 'none', complete: false, evidence: [], coveredQuestions: [],
+            message: { content: JSON.stringify({ coach:null, correctionConfidence: 'none', complete: false, evidence: [], coveredQuestions: [],
               understood: true,
               intent: 'other',
               advanceTurn: false,
@@ -93,7 +99,7 @@ openai.getOpenAI = () => ({
         if (providerMode === 'semantic-stop') return {
           choices: [{
             finish_reason: 'stop',
-            message: { content: JSON.stringify({ correctionConfidence: 'none', complete: false, evidence: [], coveredQuestions: [],
+            message: { content: JSON.stringify({ coach:null, correctionConfidence: 'none', complete: false, evidence: [], coveredQuestions: [],
               understood: true,
               intent: 'stop',
               advanceTurn: false,
@@ -111,7 +117,7 @@ openai.getOpenAI = () => ({
           choices: [{
             finish_reason: 'stop',
             message: {
-              content: JSON.stringify({ correctionConfidence: 'none', complete: false, evidence: [], coveredQuestions: [],
+              content: JSON.stringify({ coach:null, correctionConfidence: 'none', complete: false, evidence: [], coveredQuestions: [],
                 understood: true,
                 intent: 'answer',
                 advanceTurn: true,
@@ -266,9 +272,9 @@ test('API chat: sesiune compactă, comenzi locale, un singur apel structurat și
     assert.equal(usageCalls.length, 1);
 
     const sent = providerCalls[0];
-    assert.equal(sent.model, 'gpt-4o-mini');
+    assert.equal(sent.model, require('../textModel').textModelSettings('chat').model);
     assert.equal(sent.store, false);
-    assert.equal(sent.max_tokens, 700);
+    assert.equal(sent.max_completion_tokens, 1100);
     assert.equal(sent.response_format.type, 'json_schema');
     assert.equal(sent.response_format.json_schema.strict, true);
     assert.equal(sent.response_format.json_schema.schema.additionalProperties, false);
@@ -357,6 +363,39 @@ test('API chat: sesiune compactă, comenzi locale, un singur apel structurat și
     assert.equal(semanticRetry.question, semanticStart.question);
     assert.equal(semanticRetry.done, false);
     assert.match(decodeSession(semanticRetry.sessionToken).history.at(-1).content, /Nu am înțeles sigur/);
+    providerMode='practice';
+    const prior=quotaCalls;
+    const clarification=await (await request('start',{level:'A1',lessonId:22})).json();
+    const answered=await (await request('turn',{sessionToken:clarification.sessionToken,message:'Jeg forstår ikke.'})).json();
+    assert.equal(answered.turn,1);assert.equal(answered.learning.supportedAnswers,0);
+    const slow=await (await request('turn',{sessionToken:answered.sessionToken,message:'Kan du snakke saktere?'})).json();
+    assert.equal(slow.turn,2);assert.equal(slow.speechSpeed,.75);
+    assert.equal((await request('example',{sessionToken:clarification.sessionToken},'user-b')).status,401);
+    const example=await (await request('example',{sessionToken:clarification.sessionToken})).json();
+    assert.ok(example.suggestions.length);assert.equal(example.turn,0);
+    const helpedExample=await (await request('turn',{sessionToken:example.sessionToken,message:'Jeg forstår ikke.'})).json();
+    assert.equal(helpedExample.learning.supportedAnswers,1);assert.equal(helpedExample.learning.goals[0].status,'supported');
+    assert.equal(quotaCalls,prior);
+    const mission=await (await request('start',{level:'B1',lessonId:12})).json();
+    assert.match(mission.question,/dør/iu);
+    const generated=await (await request('example',{sessionToken:mission.sessionToken})).json();
+    assert.equal(generated.question,mission.question);assert.equal(generated.suggestions.length,1);assert.equal(generated.suggestions[0].answer,'Jeg får ikke låst døren.');
+    assert.equal((await request('example',{sessionToken:generated.sessionToken})).status,200);
+    const replayExample=await (await request('turn',{sessionToken:generated.sessionToken,message:'Repetă'})).json();
+    assert.deepEqual(replayExample.suggestions,generated.suggestions);
+    assert.equal(replayExample.turn,0);
+    assert.equal(quotaCalls,prior+1);
+    const exercise={level:'A1',notes:[{quote:'jeg gå',suggestion:'jeg går'}],turns:[]};
+    assert.equal((await request('rehearsal',exercise,null)).status,401);
+    for(const extra of [{level:'Z1'},{notes:[]},{turns:[{question:'?',answer:''}]},{score:true},{turns:[1,2,3,4]}])
+      assert.equal((await request('rehearsal',{...exercise,...extra})).status,400);
+    for(let i=0;i<=3;i++){
+      const result=await (await request('rehearsal',exercise)).json();
+      assert.equal(result.done,i===3);assert.equal(result.used,i>0);
+      assert.equal(result.question===null,i===3);
+      if(i<3)exercise.turns.push({question:result.question,answer:'Jeg går hjem.'});
+    }
+    assert.equal(quotaCalls,prior+5);
   } finally {
     for (const [key, value] of Object.entries({
       CHAT_SESSION_SECRET: saved.secret,

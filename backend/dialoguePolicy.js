@@ -1,5 +1,5 @@
 // nordlingo-feedback-languages-v1
-const normalize = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('nb-NO').replace(/[^a-zæø0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+const normalize = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('nb-NO').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 const containsQuote = (message, quote) => {
   const source = normalize(message);
   const fragment = normalize(quote);
@@ -35,14 +35,17 @@ const goalsFor = (context) => [
   ...context.lesson.objectives.slice(0, 3).map((label, index) => ({ id: `o${index}`, label, kind: 'objective' })),
   ...(context.lesson.production?.criteria || []).slice(0, 3).map((label, index) => ({ id: `c${index}`, label, kind: 'criterion' })),
 ];
-const situationFor = (context) => context.lesson.uid === 'a1-cafe'
+const situationFor = (context) => require('./languageContext').currentLanguages().supportLanguage!=='ro'
+  ?context.lesson.production?.speakingPrompt||context.lesson.title
+  :context.lesson.uid === 'a1-cafe'
   ? 'Ești client la o cafenea. Nora te servește. Comandă o băutură și acceptă sau refuză politicos o ofertă. Poți inventa detaliile.'
   : `${context.lesson.production?.speakingPrompt || context.lesson.title} Nora este interlocutorul tău. Poți folosi nume și situații fictive.`;
 
 const contextualSupport = (context, question) => {
+  if(require('./localTutorContent.cjs').active() || require('./languageContext').currentLanguages().supportLanguage!=='ro')return [];
   const q = normalize(question);
   const pair = (answer, translation) => ({ answer, translation });
-  if (/hva heter|navnet ditt/.test(q)) return [pair('Jeg heter Ana.', 'Mă numesc Ana.'), pair('Jeg heter Lars.', 'Mă numesc Lars.')];
+  if (/hva heter du\b|navnet ditt/.test(q)) return [pair('Jeg heter Ana.', 'Mă numesc Ana.'), pair('Jeg heter Lars.', 'Mă numesc Lars.')];
   if (/hvordan har du det|hvordan føler du deg/.test(q)) return [pair('Jeg har det bra, takk.', 'Mă simt bine, mulțumesc.'), pair('Jeg er litt trøtt.', 'Sunt puțin obosit.')];
   if (/hvor kommer du fra/.test(q)) return [pair('Jeg kommer fra Romania.', 'Vin din România.'), pair('Jeg kommer fra Norge.', 'Vin din Norvegia.')];
   if (/hvor bor du/.test(q)) return [pair('Jeg bor i Oslo.', 'Locuiesc în Oslo.'), pair('Jeg bor i Tromsø.', 'Locuiesc în Tromsø.')];
@@ -82,7 +85,7 @@ const correctionCandidate = (result, message) => {
   const original = quoted[0];
   const corrected = quoted.at(-1);
   if (!containsQuote(message, original) || normalize(corrected).split(' ').length < 2
-    || normalize(original) === normalize(corrected) || original.length > 180 || corrected.length > 180
+    || !message.includes(original) || normalize(original) === normalize(corrected) || original.length > 180 || corrected.length > 180
     || sensitive(original) || sensitive(corrected)) return null;
   return { original, corrected, explanation: result.correction.slice(0, 350) };
 };
@@ -95,6 +98,7 @@ const learningSummary = (session, context) => {
     supportedAnswers: session.supportedAnswers || 0,
     complete: goals.length > 0 && goals.every((goal) => goal.status !== 'unpractised'),
     endReason: session.endReason || null,
+    ...(session.done&&session.coach?{coach:session.coach}:{}),
     reviewCandidates: session.done ? session.reviewCandidates || [] : [],
   };
 };

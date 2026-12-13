@@ -11,14 +11,14 @@ async function lessonSpeech({text, voice = 'male', slow = false, locale = 'no-NO
   if (typeof text !== 'string' || !text.trim()) throw fail('Lipsește textul pentru pronunție.', 400);
   if (text.length > 3000) throw fail('Textul este prea lung pentru un singur fragment audio.', 413);
   const key = process.env.CARTESIA_API_KEY;
-  const role = voice === 'female' ? 'female' : 'male';
-  const voiceId = selectedVoiceId || (role === 'female'
+  const role = voice === 'female' || voice === 'nora' ? voice : 'male';
+  const voiceId = selectedVoiceId || (role !== 'male'
     ? process.env.CARTESIA_FEMALE_VOICE_ID || process.env.CARTESIA_VOICE_ID
     : process.env.CARTESIA_MALE_VOICE_ID || LARS_VOICE_ID);
   if (!key || !voiceId) throw fail('Vocile Cartesia pentru lecții nu sunt configurate.', 503);
   const model = process.env.CARTESIA_LESSON_MODEL_ID || 'sonic-3.6-2026-08-27';
   const version = process.env.CARTESIA_API_VERSION || '2026-08-14';
-  const speed = slow ? 0.75 : (role === 'female' ? 0.85 : 0.94);
+  const speed = slow ? 0.75 : (role === 'male' ? 0.94 : 0.85);
   const transcript = text.trim();
   const cacheKey = JSON.stringify([voiceId, model, version, locale, speed, transcript]);
   let audio = audioCache.get(cacheKey);

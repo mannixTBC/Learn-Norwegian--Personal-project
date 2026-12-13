@@ -3,7 +3,7 @@
 // Unlike requireAuth it accepts anonymous Supabase sessions, because website
 // visitors who "continue as guest" get one; it still turns away callers with
 // no session at all and caps each session's calls.
-const { getSupabase } = require('./authSupabaseUser');
+const { getSupabase, requireAuth } = require('./authSupabaseUser');
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -33,9 +33,9 @@ function sessionToken(headers = {}, query = {}) {
 
 /** Returns {status, error} on refusal, or {userId} for a live session within its limit. */
 async function checkSession(token, allow) {
+  if (!token) return { status: 401, error: 'Lipsește token-ul de autentificare.' };
   const supabase = getSupabase();
   if (!supabase) return { status: 503, error: 'Autentificarea nu este configurată pe server.' };
-  if (!token) return { status: 401, error: 'Lipsește token-ul de autentificare.' };
   try {
     const { data, error } = await supabase.auth.getUser(token);
     if (error || !data?.user) return { status: 401, error: 'Token invalid sau expirat.' };
@@ -49,6 +49,13 @@ async function checkSession(token, allow) {
 function requireSession(options) {
   const allow = createSessionLimit(options);
   return async (req, res, next) => {
+    // A mobile helper needs an account. Web guests still need a verified
+    // Supabase session. Both share a single limit per user and endpoint.
+    if (['android', 'ios'].includes(req.get('X-NordLingo-Client'))) {
+      return requireAuth(req, res, () => allow(req.userId)
+        ? next()
+        : res.status(429).json({ error: 'Prea multe cereri. Încearcă din nou puțin mai târziu.' }));
+    }
     const result = await checkSession(sessionToken(req.headers, req.method === 'GET' ? req.query : {}), allow);
     if (result.error) return res.status(result.status).json({ error: result.error });
     req.userId = result.userId;
