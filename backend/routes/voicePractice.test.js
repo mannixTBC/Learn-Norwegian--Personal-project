@@ -237,7 +237,7 @@ test('flux modular: dialog de opt replici, voce securizată și feedback final u
     assert.equal(realtimeSpoken.provider, 'cartesia');
     assert.ok(realtimeSpoken.audioBase64);
     assert.equal(cartesiaSpeechRequests.at(-1).locale, 'ro-RO');
-    assert.equal(cartesiaSpeechRequests.at(-1).voice, 'cartesia-anna-test');
+    assert.equal(cartesiaSpeechRequests.at(-1).voice, require('../cartesiaVoiceCatalog.json').voices.miruna.id, 'Romanian feedback voice from the catalog');
     const result = await (await request('feedback', { sessionToken: session.sessionToken, answers })).json();
     assert.ok(result.text.split(/\s+/).length <= 25); assert.ok(result.audioBase64);
     assert.equal(result.provider, 'cartesia');
