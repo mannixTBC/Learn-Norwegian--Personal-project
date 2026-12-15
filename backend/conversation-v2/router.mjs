@@ -107,7 +107,7 @@ export function createConversationRouter({express, enabled = false, requireAuth,
         &&(!Object.hasOwn(body,'transport')||body.transport==='livekit'),'INVALID_COMMAND');
     }
     const id=sessionId(req),svc=service(req),current=await svc.resume(id,req.userId);
-    check(current.mode==='live'&&!current.liveStarted,'INVALID_LIVE_STATE');
+    check(current.mode==='live'&&current.status==='active'&&!current.liveStarted,'INVALID_LIVE_STATE');
     check(current.revision===body.expectedRevision,'REVISION_CONFLICT');
     if(probe)return res.json({transport:'realtime-server'});
     // The Live trial is drawn before the claim, so a denied account keeps the session unclaimed.
@@ -120,12 +120,18 @@ export function createConversationRouter({express, enabled = false, requireAuth,
       if(meterVoice){
         usage=await meterVoice(req,id,'reserve',trial);
         check(Number.isSafeInteger(usage.maxSeconds)&&usage.maxSeconds>=0,'V2_QUOTA_UNAVAILABLE');
-        if(!usage.maxSeconds)return res.status(429).json({code:'V2_QUOTA_EXCEEDED',reason:'limit',renewsOn:usage.periodEnd});
+        if(!usage.maxSeconds){
+          if(reason==='trial')await access.release(req,'live_trial',id);
+          return res.status(429).json({code:'V2_QUOTA_EXCEEDED',reason:'limit',renewsOn:usage.periodEnd});
+        }
+        // A cancellation that outran reserve closes the owned session. Check
+        // after reserve so either this request or the canceller sees the other.
+        if(broker)check(!res.destroyed&&(await svc.resume(id,req.userId)).status==='active','INVALID_LIVE_STATE');
       }
       const seconds=usage?.maxSeconds??(access?(trial?180:1200):600);
       const confirm=usage&&broker?async()=>{
         const active=await meterVoice(req,id,'feedback');
-        check(!active.missing&&active.durationSeconds==null,'INVALID_LIVE_STATE');
+        check(!res.destroyed&&!active.missing&&active.durationSeconds==null,'INVALID_LIVE_STATE');
       }:undefined;
       token=await issueLiveToken(req,claimed,definitionOf(claimed),seconds,confirm);
     } catch(error) {
@@ -141,8 +147,35 @@ export function createConversationRouter({express, enabled = false, requireAuth,
     const id=sessionId(req),action=req.body?.action;
     check(meterVoice && ['connect','cancel','finish'].includes(action),'INVALID_COMMAND');
     if(action!=='connect')await issueLiveToken?.end?.(req.userId,id);
-    const usage=await meterVoice(req,id,action);
+    let usage=await meterVoice(req,id,action);
+    if(action==='cancel'&&usage.missing&&issueLiveToken?.serverNegotiated){
+      // An early cancel must survive a delayed POST, including on another worker.
+      // Completion is the durable marker. No transcript or client timestamp is needed.
+      const svc=service(req);
+      for(let attempt=0;attempt<2;attempt++){
+        const current=await svc.resume(id,req.userId);
+        check(current.mode==='live','INVALID_LIVE_STATE');
+        if(current.status!=='active')break;
+        try{
+          await svc.dispatch(id,req.userId,{type:'finish',commandId:randomUUID(),expectedRevision:current.revision});
+          break;
+        }catch(error){
+          if(attempt||!['REVISION_CONFLICT','SESSION_ENDED'].includes(error.code))throw error;
+        }
+      }
+      // A reservation may have appeared between the first check and completion.
+      await issueLiveToken.end?.(req.userId,id);
+      usage=await meterVoice(req,id,'cancel');
+      if(usage.missing){
+        await access?.release?.(req,'live_trial',id);
+        return res.json({durationSeconds:0});
+      }
+    }
     check(!usage.missing,'SESSION_NOT_FOUND');
+    // SQL leaves connected calls open on cancel. Once hangup succeeds, settle
+    // elapsed server time instead of refunding a connected call or holding its cap.
+    if(action==='cancel'&&usage.durationSeconds===null&&issueLiveToken?.serverNegotiated)
+      usage=await meterVoice(req,id,'finish');
     if(usage.releaseTrial)await access?.release(req,'live_trial',id);
     res.json({durationSeconds:usage.durationSeconds});
   }));
@@ -156,7 +189,7 @@ export function createConversationRouter({express, enabled = false, requireAuth,
     // for calls where the learner opted out of transcript storage.
     const turns=session.messages.filter(message=>message.role==='user').length;
     res.json({feedback:{language:session.learningLanguage,achieved:[],languageNotes:[],next:'',
-      durationSeconds:usage.durationSeconds,turns,summaryOnly:true}});
+      durationSeconds:usage.durationSeconds,...(turns?{turns}:{}),summaryOnly:true}});
   }));
   for (const [route,type] of [['turns','turn'],['help','help'],['finish','finish'],['report','report'],['live-transcript','liveTranscript']]) {
     router.post(`/sessions/:id/${route}`, wrap(async(req,res) => {

@@ -115,7 +115,7 @@ test('status maps the SQL jsonb to the app AccessStatus', async () => {
     freeDialog: 'used',
     liveTrial: 'used',
     pronunciationToday: 'used',
-    trialSessionIds: { freeDialog: 'd1' },
+    trialSessionIds: { freeDialog: 'd1', liveTrial: 'l1' },
     pronunciationRoundId: 'r1',
   });
   assert.deepEqual(client.calls[0], { name: 'free_allowance_status', args: { p_user: 'u1' } });
@@ -142,5 +142,6 @@ test('GET /api/account/access returns the status and requires authentication', a
   const body = await response.json();
   assert.equal(body.freeDialog, 'used');
   assert.equal(body.trialSessionIds.freeDialog, 'd1');
+  assert.equal(body.trialSessionIds.liveTrial, 'l1');
   assert.equal(client.calls[0].args.p_user, 'u9');
 });

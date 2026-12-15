@@ -211,6 +211,17 @@ const safeCount = (value) => {
   return Math.min(Math.trunc(parsed), 5_000_000);
 };
 
+let refundClient;
+function getRefundClient() {
+  const url = process.env.VITE_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) throw serviceError();
+  return refundClient ??= require('@supabase/supabase-js').createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(5000) }) },
+  });
+}
+
 // Per-request idempotence covers both evaluator and persistence failures.
 async function refundChatQuota(req, client) {
   const result = req.chatQuotaResult;
@@ -221,7 +232,7 @@ async function refundChatQuota(req, client) {
     if (row) row.requests = Math.max(0, row.requests - 1);
     return;
   }
-  const {data,error} = await client.rpc('nl_refund_chat_request',{p_owner:req.userId,p_day:req.chatQuotaDay});
+  const {data,error} = await (client ?? getRefundClient()).rpc('nl_refund_chat_request',{p_owner:req.userId,p_day:req.chatQuotaDay});
   if (error || data !== true) throw serviceError();
 }
 

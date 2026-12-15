@@ -30,11 +30,24 @@ test('no implicit profile from a single turn or unsupported memory, expiry and o
  assert.equal(turn({disabled:true}).memory.disabled,true);
  assert.equal(turn().messages[1].source,'voice');
  for(const stamp of [undefined,now+1000,now-90*86400000])
-  assert.equal(readMemory({level:'Old',levelUpdatedAt:stamp},now).level,'');
- assert.equal(readMemory({level:'Recent',levelUpdatedAt:now-1},now).level,'Recent');
+  assert.equal(readMemory({level:'short phrases',levelUpdatedAt:stamp},now).level,'');
+ assert.equal(readMemory({level:'short phrases',levelUpdatedAt:now-1},now).level,'short phrases');
+ assert.deepEqual(readMemory({level:'The learner goes hiking with Alex.',levelUpdatedAt:now,
+  notes:[{text:'I like hiking with Alex.',updatedAt:now},{text:'I like hiking.',updatedAt:now}]},now),
+  {notes:[{text:'I like hiking.',updatedAt:now}],level:''});
 });
 
-test('a failed translation retains the grounded correction, free context is bounded and one question survives',async()=>{
+test('model suggestions cannot store names, unrelated facts or a free-text profile',()=>{
+ let session=start();
+ for(const [index,text] of ['I like hiking with Alex.','I like Alex.','Jeg liker jazz.'].entries()){
+  const evaluation={reply:'Fint.',criteria:[],memory:{notes:[text],level:index===2?'simple sentences':'The learner goes hiking with Alex.'}};
+  session=applyCommand({scenario,session,command:{...command,text,commandId:randomUUID(),expectedRevision:session.revision,source:'text'},ownerId,now,evaluation});
+  if(index<2)assert.deepEqual(session.memory,{notes:[],level:''});
+ }
+ assert.deepEqual(session.memory,{notes:[{text:'Jeg liker jazz.',updatedAt:now}],level:'simple sentences',levelUpdatedAt:now});
+});
+
+test('a failed translation retains the grounded correction, free context preserves intermediate decisions and one question survives',async()=>{
  const session=start(),calls=[];
  for(let i=0;i<50;i++)session.messages.push({role:i%2?'assistant':'user',id:String(i),text:'Tidligere.'});
  const opening=session.messages[0],last=session.messages.at(-1);
@@ -50,7 +63,7 @@ test('a failed translation retains the grounded correction, free context is boun
  const evaluate=createAiEvaluator({client,settings:{model:'test'}});
  const result=await evaluate({scenario,session,command,signal:new AbortController().signal});
  const {transcript}=JSON.parse(calls[0].messages[1].content);
- assert.equal(transcript.length,18);assert.deepEqual(transcript[0],opening);assert.deepEqual(transcript.at(-2),last);
+ assert.equal(transcript.length,session.messages.length+1);assert.deepEqual(transcript.slice(0,-1),session.messages);assert.deepEqual(transcript[0],opening);assert.deepEqual(transcript.at(-2),last);
  assert.equal(transcript.at(-1).source,'voice');
  assert.equal(result.reply,'Hva leser du?');
  assert.equal(result.languageNotes.length,1);

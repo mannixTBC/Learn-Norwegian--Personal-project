@@ -1,3 +1,5 @@
+import {hobbyPreference,safeProfile} from './memoryPolicy.mjs';
+import {assent,exchangeProof,interactionReady,groundedCoach} from './pedagogy.mjs';
 import {check, text, validateScenario} from './contract.mjs';
 
 export function validateCommand(command) {
@@ -36,8 +38,8 @@ export function readMemory(value, now) {
     && Object.keys(note).every(key => ['text', 'updatedAt'].includes(key)) && text(note.text, 240) && Number.isSafeInteger(note.updatedAt)), 'INVALID_MEMORY');
   check(typeof level === 'string' && level.length <= 300, 'INVALID_MEMORY');
   const stamp = value.levelUpdatedAt;
-  const recent = level.trim() && Number.isSafeInteger(stamp) && stamp <= now && now - stamp < MEMORY_AGE;
-  return {notes: notes.filter(note => note.updatedAt <= now && now - note.updatedAt < MEMORY_AGE).map(note => ({text: note.text.trim(), updatedAt: note.updatedAt})), level: recent ? level.trim() : '', ...(recent ? {levelUpdatedAt: stamp} : {})};
+  const recent = safeProfile(level.trim()) && Number.isSafeInteger(stamp) && stamp <= now && now - stamp < MEMORY_AGE;
+  return {notes: notes.filter(note => hobbyPreference(note.text) && note.updatedAt <= now && now - note.updatedAt < MEMORY_AGE).map(note => ({text: note.text.trim(), updatedAt: note.updatedAt})), level: recent ? level.trim() : '', ...(recent ? {levelUpdatedAt: stamp} : {})};
 }
 
 // Twelve hours: a learner can leave a conversation and resume it the same day.
@@ -52,6 +54,7 @@ export function createSession({scenario, sessionId, ownerId, supportLanguage, mo
   check(memory === undefined || memory === null || ['free', 'live'].includes(mode), 'INVALID_MEMORY');
   const remembered = readMemory(memory, now);
   return {schemaVersion: 2, id: sessionId, ownerId, scenarioId: scenario.id, scenarioVersion: scenario.version,
+    ...(scenario.levelCheck?{levelCheck:true}:{}),
     learningLanguage: scenario.learningLanguage, supportLanguage, mode, variantId, revision: 0,
     state: scenario.initialState, status: 'active', expiresAt: now + ttlMs, turnCount: 0,
     messages: mode==='live'?[]:[{id: 'opening', role: 'assistant', text: variant.openings ? pick(variant.openings, sessionId) : variant.opening}], help: [],
@@ -93,15 +96,15 @@ export function validateAssessment(scenario, messages, rows) {
     // A one- or two-word fragment reused across three separate acts needs
     // clarification. An actual confirmation is checked against its offer below.
     const fragment = row.evidence.length===1 && row.evidence[0];
-    const assent = /^(?:ja|javisst|yes|yeah|ok(?:ay)?|oui|sí|si|sim|certo|sure|greit|absolutt|da|ja takk|yes please)[\s.!,?]*$/iu;
-    if (row.status==='met' && fragment && !assent.test(fragment.quote) &&
+    if (row.status==='met' && fragment && !assent(fragment.quote) &&
         (fragment.quote.match(/[\p{L}\p{N}]+/gu)||[]).length<=2 &&
         rows.filter(other=>other.status==='met' && other.evidence.some(ev=>
           ev.messageId===fragment.messageId && ev.quote===fragment.quote)).length>=3) {
       return {id:c.id,status:'missing',evidence:[],context:[]};
     }
-    if (row.status === 'met' && row.evidence.every(ref => assent.test(ref.quote.trim()))) {
-      const proposal = c.requiresPartnerContext && row.context.some(ref =>
+    if (row.status === 'met' && row.evidence.every(ref => assent(ref.quote.trim()))) {
+      const proposal = c.requiresPartnerContext && !scenario.levelCheck && scenario.familyId!=='v2-gym-locker' &&
+        row.context.some(ref => ref.messageId!=='opening' &&
         ! /^(?:hei|hi|hello|hallo|hola|ciao|hej|olá|bonjour|god morgen|good morning|guten tag|buenos días)[\s!.,?]*$/iu.test(ref.quote) && (ref.quote.match(/[\p{L}\p{N}]+/gu) || []).length >= 2);
       if (!proposal) return {id: c.id, status: 'missing', evidence: [], context: []};
     }
@@ -112,7 +115,7 @@ export function validateAssessment(scenario, messages, rows) {
 
 export function assessmentDisposition(scenario, session, criteria) {
   const met = new Set(criteria.filter(c => c.status === 'met').map(c => c.id));
-  const transition = scenario.transitions.find(t => t.from === session.state && t.requires.every(key => met.has(key)));
+  const transition = scenario.levelCheck&&!interactionReady(session.messages,session.exchange)?undefined:scenario.transitions.find(t => t.from === session.state && t.requires.every(key => met.has(key)));
   return {transition, done: Boolean(transition?.terminal) || session.turnCount + 1 >= scenario.maxTurns};
 }
 
@@ -132,7 +135,7 @@ function feedbackFor(scenario, session, notes) {
   return {language:session.supportLanguage,
     achieved:session.assessment.filter(c => c.status === 'met').map(c => ({id:c.id,label:labels[c.id]})),
     remaining:session.assessment.filter(c => c.status !== 'met').map(c => ({id:c.id,label:labels[c.id],status:c.status})),
-    languageNotes:notes};
+    languageNotes:notes,...(session.feedback?.coach?{coach:session.feedback.coach}:{})};
 }
 
 // Final report of a level test (levelCheck), asked for once after the test ends.
@@ -210,6 +213,7 @@ export function applyCommand({scenario, session, ownerId, command, evaluation, n
     next.transcriptSource='client_realtime_unverified';
   } else if (command.type === 'help') {
     check(session.mode!=='live','UNSUPPORTED_MODE');
+    check(!scenario.levelCheck || command.kind==='translation','HELP_UNAVAILABLE');
     check(['hint', 'example', 'translation'].includes(command.kind), 'INVALID_HELP');
     const example = evaluation?.example;
     if (example) check(text(example.text, 300) && text(example.translation, 400), 'INVALID_AI_OUTPUT');
@@ -217,7 +221,8 @@ export function applyCommand({scenario, session, ownerId, command, evaluation, n
       ...(example ? {example: {text: example.text, translation: example.translation}} : {})});
   } else if (command.type === 'finish') {
     next.status = 'completed';
-    next.outcome = {task: ['free','live'].includes(session.mode)?'not_applicable':'partial', reason: 'user_finished', autonomy: session.mode==='live'?'not_assessed':autonomy(next.help), language: 'not_assessed'};
+    const levelPass=scenario.levelCheck&&interactionReady(next.messages,next.exchange)&&next.assessment.filter(c=>c.status==='met').length>=levelTestPassMark(scenario.criteria.length);
+    next.outcome = {task: levelPass?'achieved':['free','live'].includes(session.mode)?'not_applicable':'partial', reason: 'user_finished', autonomy: session.mode==='live'?'not_assessed':autonomy(next.help), language: 'not_assessed'};
     next.feedback = feedbackFor(scenario,next,next.feedback?.languageNotes || []);
   } else {
     check(session.mode!=='live','UNSUPPORTED_MODE');
@@ -225,9 +230,16 @@ export function applyCommand({scenario, session, ownerId, command, evaluation, n
     check(text(evaluation?.reply, 1800), 'INVALID_REPLY');
     next.messages.push({id: `user:${command.commandId}`, role: 'user', text: command.text, source: command.source});
     next.assessment = validateAssessment(scenario, next.messages, evaluation.criteria);
+    if(scenario.levelCheck){
+      next.levelCheck=true;
+      next.exchange=exchangeProof(next.messages,evaluation.exchange)||session.exchange||null;
+    }
+    next.focusId=next.assessment.find(c=>c.status!=='met'&&c.id===evaluation.focusId)?.id||null;
     const notes=validateLanguageNotes(evaluation.languageNotes ?? [],next.messages);
     const retained=(session.feedback?.languageNotes||[]).filter(old=>!notes.some(n=>n.messageId===old.messageId&&n.quote===old.quote));
     next.feedback = feedbackFor(scenario,next,[...retained,...notes].slice(session.mode==='free'?-60:-12));
+    const coach=groundedCoach(next.messages,evaluation.coach);
+    if(coach)next.feedback.coach=coach;
     if (session.mode === 'free' && !session.memory?.disabled && evaluation.memory) {
       const learned = evaluation.memory;
       check(Array.isArray(learned.notes) && learned.notes.length <= 2 && learned.notes.every(note => text(note, 240))
@@ -235,10 +247,9 @@ export function applyCommand({scenario, session, ownerId, command, evaluation, n
       // A model-generated paraphrase cannot become a durable personal fact.
       const prior = readMemory(session.memory, now) || {notes: [], level: ''};
       const fresh = [...new Set(learned.notes.map(note => note.trim()).filter(note =>
-        command.source === 'text' && command.text.trim() === note && note.length <= 100 &&
-        /^(?:jeg liker|jeg kan lide|i (?:like|love|enjoy)|ich mag|j'aime|j’aime|mi piace|me gusta|eu gosto de|jag gillar|ik hou van) [\p{L} '’-]+[.!]?$/iu.test(note)))];
+        command.source === 'text' && command.text.trim() === note && hobbyPreference(note)))];
       const kept = prior.notes.filter(old => !fresh.some(note => note.toLowerCase() === old.text.toLowerCase()));
-      const profile = next.messages.filter(m => m.role === 'user').length >= 2 && learned.level.trim();
+      const profile = next.messages.filter(m => m.role === 'user').length >= 2 && safeProfile(learned.level.trim());
       next.memory = {...prior, notes: [...kept, ...fresh.map(note => ({text: note, updatedAt: now}))].slice(-8),
         ...(profile ? {level: profile, levelUpdatedAt: now} : {})};
     }
@@ -246,13 +257,13 @@ export function applyCommand({scenario, session, ownerId, command, evaluation, n
       check(text(evaluation.provenance.model,160) && text(evaluation.provenance.policyVersion,80), 'INVALID_EVALUATOR');
       next.evaluator = {model:evaluation.provenance.model,policyVersion:evaluation.provenance.policyVersion};
     }
-    const {transition} = assessmentDisposition(scenario,session,next.assessment);
+    const {transition} = assessmentDisposition(scenario,next,next.assessment);
     if (transition) next.state = transition.to;
     next.turnCount++;
     next.messages.push({id: `assistant:${command.commandId}`, role: 'assistant', text: evaluation.reply});
     if (transition?.terminal || next.turnCount >= scenario.maxTurns) {
       next.status = 'completed';
-      next.outcome = {task: session.mode==='free'?'not_applicable':transition?.terminal ? 'achieved' : 'partial',
+      next.outcome = {task: session.mode==='free'?'not_applicable':transition?.terminal || (scenario.levelCheck&&interactionReady(next.messages,next.exchange)&&next.assessment.filter(c=>c.status==='met').length>=levelTestPassMark(scenario.criteria.length)) ? 'achieved' : 'partial',
         reason: transition?.terminal ? 'criteria_met' : 'turn_limit',
         autonomy: autonomy(next.help), language: 'not_assessed'};
     }
@@ -272,8 +283,10 @@ export function sessionView(session) {
     // An example answers the partner's current line; it disappears once the learner replies.
     example:session.status==='active'&&session.help.findLast(item=>item.example&&item.turn===session.turnCount)?.example||null,
     // For the phone to keep, never for display.
-    ...(['free','live'].includes(session.mode)?{memory:session.memory||null}:{}),
+    ...(['free','live'].includes(session.mode)?{memory:readMemory(session.memory,Date.now())||null}:{}),
     ...(session.mode==='live'?{liveStarted:!!session.liveStarted,transcriptSource:session.transcriptSource||'client_realtime_unverified'}:{}),
+    ...(session.focusId?{focusId:session.focusId}:{}),
+    ...(session.levelCheck?{interactionReady:interactionReady(session.messages,session.exchange)}:{}),
     criteria: session.assessment.map(c => ({id: c.id, status: c.status})), outcome: session.outcome,
     feedback: session.status === 'completed' || session.mode==='free' ? session.feedback || null : null});
 }

@@ -49,6 +49,7 @@ export function createConversationService({enabled = false, repository, catalog,
       check(command.expectedRevision === session.revision, 'REVISION_CONFLICT');
       check(session.receipts.length < 100, 'SESSION_COMMAND_LIMIT');
       const scenario = definition(session);
+      check(!(scenario.levelCheck&&command.type==='help'&&command.kind!=='translation'),'HELP_UNAVAILABLE');
       check(!report || scenario.levelCheck === true, 'UNSUPPORTED_MODE');
       if (report) check(session.turnCount > 0, 'EMPTY_LEVEL_TEST');
       let lease;

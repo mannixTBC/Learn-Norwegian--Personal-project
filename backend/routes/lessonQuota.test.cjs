@@ -1,0 +1,42 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const express = require('express');
+const {inProcessFetch} = require('../testSupport');
+
+test('failed lesson replies return their daily reservation, including post-generation validation', async () => {
+  process.env.NODE_ENV = 'test';
+  process.env.CHAT_SESSION_SECRET = 'offline-session-test-only-lesson-quota';
+  process.env.NORDLINGO_COURSE_DATABASE = 'false';
+  const auth = require('../middleware/authSupabaseUser');
+  auth.requireAuth = (req, res, next) => { req.userId = 'learner'; next(); };
+  auth.getSupabaseForAccessToken = () => null;
+  const ai = require('../openai');
+  ai.isOpenAIConfigured = () => true;
+  let output;
+  ai.getOpenAI = () => ({chat:{completions:{create:async () => {
+    if (output === undefined) throw Error('unavailable');
+    return {choices:[{finish_reason:'stop',message:{content:output}}]};
+  }}}});
+  const app = express();
+  app.use(express.json(), require('./chat'));
+  const local = inProcessFetch(app);
+  const post = (path, body) => local(path, {method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const {consumeChatQuota,refundChatQuota,recordChatUsage}=require('../chatUsage');
+  const {sessionToken}=await (await post('/start',{level:'A1',lessonId:1})).json();
+  assert.ok(sessionToken);
+  assert.equal((await post('/turn',{sessionToken,message:'Jeg heter Per.'})).status,502);
+  assert.equal((await post('/translate',{text:'Hei!'})).status,502);
+  output = '{}';
+  assert.equal((await post('/rehearsal',{level:'A1',notes:[{quote:'hete',suggestion:'heter'}],turns:[]})).status,502);
+  output = 'Bună!';
+  assert.equal((await post('/translate',{text:'Hei!'})).status,200);
+  const req = {userId:'learner'};
+  const q = await consumeChatQuota(req);
+  assert.equal(q.remaining,q.limit-2);
+  await refundChatQuota(req);
+  await refundChatQuota(req);
+  await recordChatUsage(req,null);
+  const last={userId:'learner'};
+  assert.equal((await consumeChatQuota(last)).remaining,q.limit-2);
+  await recordChatUsage(last,null);
+});

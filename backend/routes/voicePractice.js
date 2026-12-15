@@ -105,14 +105,14 @@ const dialogueSpeechText = (session) => {
   return `${latestAssistant} ${question}`;
 };
 const matchingDialogSession = (req, voiceSession, index) => {
-  const { session } = verifyChatSession(req.body?.dialogToken, req.userId);
+  const { session, context } = verifyChatSession(req.body?.dialogToken, req.userId);
   const sameLesson = session.level === voiceSession.level
     && session.lessonId === voiceSession.lessonId
     && session.pathId === voiceSession.pathId;
   if (!sameLesson) throw fail('Dialogul nu corespunde lecției vocale.', 401);
   if (session.done || session.turn >= MAX_TURNS) throw fail('Conversația s-a încheiat. Pornește o sesiune nouă.', 409);
   if (session.turn !== index) throw fail('Răspunsul nu corespunde întrebării curente.', 409);
-  return session;
+  return {session,context};
 };
 
 const transcriptionContext = (question) => {
@@ -238,7 +238,7 @@ router.post('/transcribe', wrap(async (req, res) => {
     || !Number.isFinite(duration) || duration < 0.4 || duration > MAX_RECORDING_SECONDS + 1) throw fail(`Înregistrează un răspuns de maximum ${MAX_RECORDING_SECONDS} de secunde.`);
   const bytes = Buffer.from(audioBase64, 'base64');
   if (bytes.length < 100 || bytes.length > 1_000_000) throw fail('Înregistrarea nu este validă.');
-  const dialogSession = matchingDialogSession(req, session, index);
+  const {session:dialogSession,context:lessonContext} = matchingDialogSession(req, session, index);
   const digest = crypto.createHash('sha256').update(bytes).digest('hex');
   const attemptKey = `${session.id}:${dialogSession.id}:${dialogSession.turn}`;
   if (!transcriptionAttempts.has(attemptKey)) {
@@ -256,14 +256,14 @@ router.post('/transcribe', wrap(async (req, res) => {
     primary.text = normalizeTranscriptForQuestion({ text: primary.text, question: dialogSession.lastQuestion });
     if (!primary.text) return { index, decision: 'retry', message: 'Nu am auzit un răspuns clar. Încearcă din nou; întrebarea rămâne aceeași.' };
 
-    const primaryCommand = commandFor(primary.text);
+    const primaryCommand = commandFor(primary.text,lessonContext,dialogSession);
     if (primaryCommand) return { index, text: primary.text, decision: 'accept', consumeTurn: false, command: primaryCommand };
 
     let decision = decidePrimaryTranscript(primary);
     if (!decision) {
       const secondary = await transcribeAudio({ bytes, mimeType, extension, ...context });
       secondary.text = normalizeTranscriptForQuestion({ text: secondary.text, question: dialogSession.lastQuestion });
-      const secondaryCommand = commandFor(secondary.text);
+      const secondaryCommand = commandFor(secondary.text,lessonContext,dialogSession);
       if (secondaryCommand) return { index, text: secondary.text, decision: 'accept', consumeTurn: false, command: secondaryCommand };
       decision = decideAmbiguousTranscript({ primary, secondary, question: dialogSession.lastQuestion });
     }
@@ -298,7 +298,7 @@ router.post('/confirm', wrap(async (req, res) => {
   if (confirmation.kind !== 'transcript-confirmation' || confirmation.session !== session.id
     || !Number.isInteger(confirmation.index) || typeof confirmation.text !== 'string'
     || !Number.isFinite(confirmation.expires) || confirmation.expires < Date.now()) throw fail('Confirmarea transcrierii a expirat.', 401);
-  const dialogSession = matchingDialogSession(req, session, confirmation.index);
+  const {session:dialogSession} = matchingDialogSession(req, session, confirmation.index);
   if (confirmation.dialog !== dialogSession.id || confirmation.turn !== dialogSession.turn) {
     throw fail('Confirmarea nu corespunde întrebării curente.', 409);
   }

@@ -32,6 +32,7 @@ const mapStatus = (raw) => {
   const trialSessionIds = {};
   if (!premium && raw?.situation?.sessionId) trialSessionIds.situation = raw.situation.sessionId;
   if (!premium && raw?.free_dialog?.sessionId) trialSessionIds.freeDialog = raw.free_dialog.sessionId;
+  if (!premium && raw?.live_trial?.used === true && raw.live_trial.sessionId) trialSessionIds.liveTrial = raw.live_trial.sessionId;
   const status = {
     premium,
     premiumUntil: premium ? (raw?.premiumUntil ?? null) : null,

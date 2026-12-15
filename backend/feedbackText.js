@@ -17,9 +17,9 @@ function lessonFeedback(session, summary, language = currentLanguages().supportL
   const observed = summary.goals.find(goal => goal.kind === 'objective' && goal.status !== 'unpractised');
   const missing = summary.goals.find(goal => goal.status === 'unpractised');
   const correction = summary.reviewCandidates[0];
-  const short = text => String(text || '').split(/\s+/).slice(0,8).join(' ').replace(/[.!?,;:]+$/u,'');
+  const short = text => String(text || '').trim().replace(/[.!?,;:]+$/u,'');
   const success = observed ? `${p[observed.status === 'supported' ? 2 : 1]} ${short(observed.label)}.` : p[3];
-  const suggestion = correction ? `${p[4]} „${short(correction.corrected)}”.` : missing ? `${p[5]} ${short(missing.label)}.` : p[6];
+  const suggestion = correction ? `${p[4]} „${correction.corrected}”.` : missing ? `${p[5]} ${short(missing.label)}.` : p[6];
   return `${success} ${suggestion}`;
 }
 module.exports = {lessonFeedback};

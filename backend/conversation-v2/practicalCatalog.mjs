@@ -41,5 +41,26 @@ const earlierConversations=[...previous.map(base=>{
 }),...expandedPracticalConversations,...batch60Conversations];
 // The revised catalogue is current; earlier versions stay resolvable for sessions in progress.
 const firstRevision=[...earlierConversations.map(reviseScenario),...life1Conversations,...life2Conversations];
-export const practicalConversations=firstRevision.map(reviseAgain);
-export const previousPracticalConversations=[...previous,...earlierConversations,...firstRevision.filter(s=>!practicalConversations.includes(s))];
+const secondRevision=firstRevision.map(reviseAgain);
+const decline={
+ ro:'Poți și să refuzi politicos dacă explici de ce și propui un pas realist.',
+ en:'You may also politely decline with a reason and a realistic next step.',
+ de:'Du kannst auch höflich absagen, einen Grund nennen und einen realistischen nächsten Schritt vorschlagen.',
+ es:'También puedes rechazar la propuesta con educación, explicar por qué y proponer un paso viable.',
+ pl:'Możesz też grzecznie odmówić, podać powód i zaproponować realny kolejny krok.',
+ lt:'Taip pat gali mandagiai atsisakyti, paaiškinti kodėl ir pasiūlyti realų tolesnį žingsnį.',
+ uk:'Можна також ввічливо відмовитися, пояснити причину й запропонувати реальний наступний крок.',
+ ar:'يمكنك أيضًا أن ترفض بأدب وتوضح السبب وتقترح خطوة تالية واقعية.',
+};
+function decisions(s){
+ const reversed=['v2-client-scope','v2-cleaning-scope'].includes(s.familyId);
+ const choice=['v2-shift-swap','v2-hotel-booking-change','v2-desk-pickup','v2-repair-visit-access'].includes(s.familyId);
+ if(!choice&&!reversed)return s;
+ const last=s.criteria.at(-1).id;
+ return {...s,version:s.version+1,...(reversed?{interaction:'reversed'}:{}),
+   ...(choice?{criteria:s.criteria.map(c=>c.id===last?{...c,meaning:c.meaning+' Alternatively, politely decline an actual offer with a reason and a feasible next step. No agreement is required for this resolution.'}:c),
+    locales:Object.fromEntries(Object.entries(s.locales).map(([lang,l])=>[lang,{...l,
+      criteria:{...l.criteria,[last]:l.criteria[last]+' '+decline[lang]}}]))}:{})};
+}
+export const practicalConversations=secondRevision.map(decisions);
+export const previousPracticalConversations=[...previous,...earlierConversations,...firstRevision.filter(s=>!secondRevision.includes(s)),...secondRevision.filter(s=>!practicalConversations.includes(s))];
