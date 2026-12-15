@@ -7,7 +7,7 @@ const teaching=require('../lessonDialogue.cjs');
 
 const { getOpenAI, isOpenAIConfigured } = require('../openai');
 const { requireAuth } = require('../middleware/authSupabaseUser');
-const { consumeChatQuota, recordChatUsage } = require('../chatUsage');
+const { consumeChatQuota, recordChatUsage, refundChatQuota } = require('../chatUsage');
 const {
   MAX_TURNS,
   MAX_MESSAGE_CHARS,
@@ -36,11 +36,20 @@ const isLocalDevelopment = (req) => process.env.VITE_PREMIUM_DEV_BYPASS === 'tru
   && !process.env.NETLIFY
   && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 
+// Include decoding and validation after the provider call. Usage accounting
+// releases the concurrency lease but only this path restores a failed request.
+async function refundFailedReply(req) {
+  if (!req.chatQuotaResult?.allowed) return;
+  try { await refundChatQuota(req); }
+  catch { console.warn('lesson-chat-refund-failure', { operation: req.path }); }
+}
+
 const wrap = (handler) => async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
     await handler(req, res);
   } catch (error) {
+    await refundFailedReply(req);
     const status = Number.isInteger(error.status) ? error.status : 502;
     if (status >= 500) console.warn('lesson-chat-failure', { operation: req.path, kind: error.name, status });
     res.status(status).json({ error: status < 500 ? error.message : 'Asistentul nu răspunde momentan. Încearcă din nou.' });
@@ -88,12 +97,19 @@ router.use((req, res, next) => {
 // Translation for the V2 conversation screen, moved unchanged from the former
 // free-conversation router (same validation, quota, model settings and errors).
 const translateFail=(message,status=400)=>Object.assign(new Error(message),{status});
-const translateWrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){const status=e.status||502;res.status(status).json({error:status<500?e.message:'Nora nu poate răspunde momentan. Încearcă din nou.'});}};
+const translateWrap = fn => async (req, res) => {
+  try { await fn(req, res); }
+  catch (error) {
+    await refundFailedReply(req);
+    const status = error.status || 502;
+    res.status(status).json({error:status < 500 ? error.message : 'Nora nu poate răspunde momentan. Încearcă din nou.'});
+  }
+};
 async function completeTranslation(req,messages,json=false){
  if(!isOpenAIConfigured())throw translateFail('Asistentul nu este configurat.',503);
  await consumeChatQuota(req);let completion;
  try{completion=await getOpenAI().chat.completions.create({...textModelSettings('chat'),temperature:.4,max_completion_tokens:1400,store:false,...(json?{response_format:{type:'json_object'}}:{}),messages},{timeout:15000,maxRetries:0});
- const choice=completion?.choices?.[0];if(choice?.finish_reason!=='stop'||choice.message?.refusal||!choice.message?.content)throw translateFail('Răspuns incomplet.',502);return choice.message.content;
+ const choice=completion?.choices?.[0];if(choice?.finish_reason!=='stop'||choice.message?.refusal||typeof choice.message?.content!=='string'||!choice.message.content.trim()||(!json && choice.message.content.length>6000))throw translateFail('Răspuns incomplet.',502);return choice.message.content;
  }finally{try{await recordChatUsage(req,completion?.usage||null);}catch(e){console.warn("free-conversation-usage",e.name);}}
 }
 router.post('/translate',translateWrap(async(req,res)=>{

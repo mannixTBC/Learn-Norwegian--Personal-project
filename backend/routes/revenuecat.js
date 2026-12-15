@@ -13,7 +13,6 @@ const { createClient } = require('@supabase/supabase-js');
 
 const router = express.Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const ACTIVE_STRIPE = ['active', 'trialing'];
 // O plată eșuată sau o anulare lasă accesul până la expirare; doar EXPIRATION îl retrage.
 const KEEPS_ACCESS = new Set(['INITIAL_PURCHASE', 'RENEWAL', 'UNCANCELLATION', 'PRODUCT_CHANGE', 'NON_RENEWING_PURCHASE', 'CANCELLATION', 'BILLING_ISSUE', 'SUBSCRIPTION_EXTENDED', 'TEMPORARY_ENTITLEMENT_GRANT']);
 
@@ -41,6 +40,9 @@ function accountId(event) {
  */
 function planChange(event, now = Date.now()) {
   const expires = Math.max(Number(event.expiration_at_ms) || 0, Number(event.grace_period_expiration_at_ms) || 0);
+  if (!Number.isSafeInteger(expires) || expires < 0 || expires > 8640000000000000) return null;
+  if (event.type === 'CANCELLATION' && event.cancel_reason === 'CUSTOMER_SUPPORT' && expires <= now)
+    return { plan: 'free', premiumUntil: expires ? new Date(expires).toISOString() : null };
   if (KEEPS_ACCESS.has(event.type)) {
     if (!expires) return event.type === 'NON_RENEWING_PURCHASE' ? { plan: 'premium', premiumUntil: null } : null;
     return expires > now ? { plan: 'premium', premiumUntil: new Date(expires).toISOString() } : null;
@@ -62,14 +64,21 @@ router.post('/', async (req, res) => {
   if (!userId || !change) return res.json({ received: true });
 
   try {
-    let update = { plan: change.plan, premium_until: change.premiumUntil };
-    if (change.plan === 'free') {
-      // Un abonament Stripe activ (cumpărat pe web) păstrează Premium după expirarea celui din magazin.
-      const { data, error } = await admin.from('subscriptions').select('status').eq('user_id', userId).in('status', ACTIVE_STRIPE).limit(1);
-      if (error) throw error;
-      if (data && data.length) update = { plan: 'premium', premium_until: null };
+    const time = event.event_timestamp_ms;
+    if (!Number.isSafeInteger(time) || time <= 0 || typeof event.id !== 'string' || !event.id.trim()) {
+      return res.status(400).json({ error: 'Eveniment fără ID sau dată validă.' });
     }
-    const { error } = await admin.from('profiles').update(update).eq('id', userId);
+    const { error } = await admin.rpc('nl_apply_billing_event', {
+      p_owner: userId, p_provider: 'revenuecat',
+      p_subscription: [event.store || 'store', event.original_transaction_id || 'default'].join(':'),
+      p_event_id: event.id, p_event_ms: time,
+      p_active: change.plan === 'premium', p_until: change.premiumUntil,
+      p_details: {
+        purchase_ms: Number.isSafeInteger(event.purchased_at_ms) ? event.purchased_at_ms : null,
+        transaction_id: event.transaction_id || null,
+        revoked: change.plan === 'free' && [event.expiration_reason,event.cancel_reason].includes('CUSTOMER_SUPPORT'),
+      },
+    });
     if (error) throw error;
     return res.json({ received: true });
   } catch (error) {

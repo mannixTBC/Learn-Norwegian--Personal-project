@@ -31,7 +31,10 @@ async function prepareCourseSession(req,session,purpose){
  const languages=require('./languageContext').currentLanguages();
  const identity=requestCourse(req,languages);
  let context={...identity,level:session.level,purpose,policyVersion:'1',languages:{...languages},retrievalEnabled:false};
- if(process.env.NORDLINGO_COURSE_DATABASE==='true' && !require('./localTutorContent.cjs').has(languages.learningLanguage)){
+ // The immutable 2026.2 release has database translations only for Romanian.
+ // Keep its other language pairs on the bundled policy, even during database rollout.
+ const bundledTranslation=identity.courseId==='nb-general'&&identity.version==='2026.2'&&languages.supportLanguage!=='ro';
+ if(process.env.NORDLINGO_COURSE_DATABASE==='true' && !bundledTranslation && !require('./localTutorContent.cjs').has(languages.learningLanguage)){
    const db=databaseClient();if(!db)throw Object.assign(new Error('Course database unavailable'),{status:503});
    context=await loadCourseContext({client:db,languages,...identity,level:session.level,purpose});
  }

@@ -30,8 +30,21 @@ test('no implicit profile from a single turn or unsupported memory, expiry and o
  assert.equal(turn({disabled:true}).memory.disabled,true);
  assert.equal(turn().messages[1].source,'voice');
  for(const stamp of [undefined,now+1000,now-90*86400000])
-  assert.equal(readMemory({level:'Old',levelUpdatedAt:stamp},now).level,'');
- assert.equal(readMemory({level:'Recent',levelUpdatedAt:now-1},now).level,'Recent');
+  assert.equal(readMemory({level:'short phrases',levelUpdatedAt:stamp},now).level,'');
+ assert.equal(readMemory({level:'short phrases',levelUpdatedAt:now-1},now).level,'short phrases');
+ assert.deepEqual(readMemory({level:'The learner goes hiking with Alex.',levelUpdatedAt:now,
+  notes:[{text:'I like hiking with Alex.',updatedAt:now},{text:'I like hiking.',updatedAt:now}]},now),
+  {notes:[{text:'I like hiking.',updatedAt:now}],level:''});
+});
+
+test('model suggestions cannot store names, unrelated facts or a free-text profile',()=>{
+ let session=start();
+ for(const [index,text] of ['I like hiking with Alex.','I like Alex.','Jeg liker jazz.'].entries()){
+  const evaluation={reply:'Fint.',criteria:[],memory:{notes:[text],level:index===2?'simple sentences':'The learner goes hiking with Alex.'}};
+  session=applyCommand({scenario,session,command:{...command,text,commandId:randomUUID(),expectedRevision:session.revision,source:'text'},ownerId,now,evaluation});
+  if(index<2)assert.deepEqual(session.memory,{notes:[],level:''});
+ }
+ assert.deepEqual(session.memory,{notes:[{text:'Jeg liker jazz.',updatedAt:now}],level:'simple sentences',levelUpdatedAt:now});
 });
 
 test('a failed translation retains the grounded correction, free context preserves intermediate decisions and one question survives',async()=>{

@@ -1,5 +1,5 @@
 import { joinContent } from './contentCodec.mjs';
-export function decodeCourseLevel(document, manifest, level, supportLanguage) {
+export function decodeCourseLevel(document, manifest, level, supportLanguage, bundled) {
     if (document?.formatVersion !== 1 || document.courseId !== manifest.courseId || document.version !== manifest.version
         || document.level !== level || document.supportLanguage !== supportLanguage || !Array.isArray(document.items))
         throw new Error('Course identity mismatch');
@@ -17,6 +17,15 @@ export function decodeCourseLevel(document, manifest, level, supportLanguage) {
         const lesson = joinContent(row.payload, row.strings);
         if (lesson.uid !== expectedLesson.uid || lesson.id !== expectedLesson.id || lesson.curriculumVersion !== manifest.version)
             throw new Error('Lesson payload mismatch');
+        // 2026.2 was archived before option shuffling, answer revisions and
+        // additional vocabulary recalls. Keep the authored corrections for
+        // both the main list and the sections pointing to these same lessons.
+        if (bundled && manifest.courseId === 'nb-general' && manifest.version === '2026.2') {
+            const current = bundled.lessons[index];
+            if (current?.uid !== lesson.uid || current.curriculumVersion !== manifest.version)
+                throw new Error('Bundled lesson identity mismatch');
+            return { ...lesson, exercises: current.exercises, recycledVocabulary: current.recycledVocabulary };
+        }
         return lesson;
     });
     const meta = joinContent(metadata[0].payload, metadata[0].strings);
@@ -68,7 +77,7 @@ export function createCourseRepository({ storage, fetchLevel, manifest, onError 
                 try {
                     const cached = storage.getItem(id);
                     if (cached)
-                        course = decodeCourseLevel(JSON.parse(cached), manifest, level, pair.supportLanguage);
+                        course = decodeCourseLevel(JSON.parse(cached), manifest, level, pair.supportLanguage, bundled);
                 }
                 catch (error) {
                     onError(error);

@@ -7,6 +7,9 @@ import { grammarA1, grammarA2 } from './grammarA1A2';
 import { grammarB1, grammarB2 } from './grammarB1B2';
 import { grammarC1, grammarC2 } from './grammarC1C2';
 
+import { isTrivialOrder, placeAnswer, scrambleWords } from '../../../../content/seededOrder.js';
+const words = (text) => text.trim().replace(/[.!?]$/, '').trim().split(/\s+/).filter(Boolean);
+
 const normalize = (text) => String(text).normalize('NFC').toLocaleLowerCase('nb-NO').replace(/[.!?,]/g, '').replace(/\s+/g, ' ').trim();
 const unique = (items, key) => [...new Map(items.map((item) => [key(item), item])).values()];
 const missionScenarios = { ...missionScenariosA1A2, ...missionScenariosB1B2, ...missionScenariosC1C2 };
@@ -14,7 +17,44 @@ const grammarPlans = { ...grammarA1, ...grammarA2, ...grammarB1, ...grammarB2, .
 
 const sourceReference = (lesson, level) => ({ uid: lesson.uid, id: lesson.id, title: lesson.title, level });
 
+// A mission asks for the practiced point again in a sentence the learner has
+// not answered yet. Every text is an authored example, so it is already translated.
+const missionVariant = (point, type, original) => {
+  const answered = new Set([original.answerSentence, Array.isArray(original.answer) ? original.answer.join(' ') : null,
+    original.type === 'choice' ? original.options[original.answer] : null].filter(Boolean).map(normalize));
+  const wrong = normalize(point.contrast.before);
+  if (type === 'choice') {
+    const { before, after, explanation } = point.contrast;
+    const meaning = point.examples.find((item) => normalize(item.norwegian) === normalize(after));
+    const sameChoice = original.options.map(normalize).sort().join('|') === [after, before].map(normalize).sort().join('|');
+    return meaning && normalize(after) !== wrong && !sameChoice ? C(meaning.romanian, [after, before], 0, explanation) : null;
+  }
+  const example = point.examples.find((item) => !answered.has(normalize(item.norwegian)) && normalize(item.norwegian) !== wrong);
+  if (!example) return null;
+  if (type === 'order') {
+    const answer = words(example.norwegian);
+    return answer.length >= 3 ? O(example.romanian, answer, example.romanian, point.explanation) : null;
+  }
+  const tokens = example.norwegian.split(/\s+/);
+  const position = tokens.findIndex((token) => point.focus.some((word) => normalize(token) === normalize(word)));
+  if (position < 0) return null;
+  const answer = tokens[position].replace(/[.,!?;:]+$/, '');
+  const sentence = [...tokens.slice(0, position), tokens[position].replace(answer, '___'), ...tokens.slice(position + 1)].join(' ');
+  return F(example.romanian, sentence, answer, example.romanian, point.explanation);
+};
+
 // Each mission retrieves one practiced point from each of its three source lessons.
+const missionExplanations = {
+  'a1-free-time-frequency': 'În „Jeg leser ofte”, subiectul deschide propoziția, verbul „leser” ocupă poziția a doua, iar „ofte” îl urmează.',
+  'a2-family-comparisons': 'Începe cu „Nå”. În propoziția principală verbul „bor” rămâne pe poziția a doua, înaintea subiectului „familien”.',
+  'b2-comparare-surse': '„Mens” pune în contrast ce măsoară raportul cu ce descrie postarea. Pune virgulă înainte de „mens”.',
+  'c1-sprakvariasjon': '„Ikke automatisk” respinge o concluzie automată. „Ikke nødvendigvis” înseamnă „nu neapărat”.',
+  'c2-premiss-implikasjon': '„Hva forklarer …?” cere motivele unor alegeri diferite fără a presupune că una dintre ele este greșită.',
+  'c2-forteller-perspektiv': '„Kan leses som” înseamnă „poate fi interpretată ca”. Prezintă rezistența ca interpretare posibilă a tăcerii.',
+  'c2-syntese-motstrid': '„Men ikke” limitează afirmația. Sursa este relevantă pentru timpul folosit, dar nu acoperă toate aspectele calității.',
+  'c2-stilistisk-redigering': 'Verbul modal „kan” se aplică ambelor infinitive legate prin „og”, „rette” și „bevare”.',
+};
+
 const missionGrammar = (core, code) => {
   const exercises = [];
   const points = core.map((lesson, index) => {
@@ -23,7 +63,11 @@ const missionGrammar = (core, code) => {
     const practiced = lesson.grammar.points.find((point) => point.exerciseIndexes.includes(originalIndex));
     const point = practiced || lesson.grammar.points[0];
     let exercise = lesson.exercises[originalIndex];
-    if (!practiced) {
+    let revision = 'v1';
+    if (practiced) {
+      const variant = missionVariant(point, type, exercise);
+      if (variant) { exercise = { ...variant, explanation: missionExplanations[lesson.uid] || variant.explanation }; revision = 'v2'; }
+    } else {
       const example = point.examples.find((item) => normalize(item.norwegian) !== normalize(point.contrast.before));
       if (!example) throw new Error(`Lipsește exemplul distinct pentru misiune: ${lesson.uid}`);
       const prompt = `Reconstituie exemplul din „${lesson.title}” pentru sensul: „${example.romanian}”`;
@@ -41,7 +85,7 @@ const missionGrammar = (core, code) => {
         exercise = F(prompt, `${example.norwegian.slice(0, start)}___${example.norwegian.slice(start + focus.length)}`, answer, example.romanian, point.explanation);
       }
     }
-    exercises.push({ ...exercise, answerRevision: `grammar-mission-v1-${lesson.uid}-${index}` });
+    exercises.push({ ...exercise, answerRevision: `grammar-mission-${revision}-${lesson.uid}-${index}` });
     return { ...point, exerciseIndexes: [index], sourceLesson: sourceReference(lesson, code) };
   });
   return {
@@ -77,8 +121,57 @@ const consolidation = (section, core, code) => {
   };
 };
 
+// The correct option no longer sits mostly in second place, and a word order
+// task is never just the sentence with its first word moved to the end.
+const balanceExercises = (lesson) => {
+  lesson.exercises = lesson.exercises.map((exercise, index) => {
+    const key = `${lesson.uid}:${index}`;
+    let next = exercise;
+    if (exercise.type === 'choice') {
+      const placed = placeAnswer(exercise.options, exercise.answer, key);
+      if (placed.answer !== exercise.answer || placed.options.some((option, i) => option !== exercise.options[i])) next = { ...exercise, ...placed };
+    }
+    if (exercise.type === 'order' && exercise.answer.length > 3 && isTrivialOrder(exercise.words, exercise.answer)) {
+      next = { ...exercise, words: scrambleWords(exercise.answer, key) };
+    }
+    if (next === exercise) return exercise;
+    return { ...next, answerRevision: `${exercise.answerRevision || `${lesson.uid}-${index}`}+balanced-v1` };
+  });
+};
+
+// Expressions that no later lesson brings back are recalled in a lesson soon
+// after (skipping the very next one), so every expression is met again.
+const MAX_ADDED_RECALL = 3;
+const recycleForgotten = (catalog) => {
+  for (const course of Object.values(catalog)) {
+    const lessons = course.lessons;
+    const added = new Map();
+    lessons.forEach((lesson, index) => {
+      for (const entry of lesson.introducedVocabulary) {
+        const key = normalize(entry[0]);
+        const later = lessons.slice(index + 1);
+        if (later.some((item) => item.recycledVocabulary.some((recalled) => normalize(recalled.entry[0]) === key)
+          || item.vocabulary.some((word) => normalize(word[0]) === key))) continue;
+        const candidates = [...later.slice(1), later[0]].filter(Boolean);
+        const target = candidates.find((item) => (added.get(item.id) || 0) < (item.kind === 'consolidation' ? MAX_ADDED_RECALL * 2 : MAX_ADDED_RECALL));
+        if (!target) continue;
+        target.recycledVocabulary = [...target.recycledVocabulary,
+          { entry, level: course.code, lessonId: lesson.id, lessonUid: lesson.uid, lessonTitle: lesson.title }];
+        added.set(target.id, (added.get(target.id) || 0) + 1);
+      }
+    });
+  }
+  return catalog;
+};
+
 // One source for lesson content, overview metadata and the generated AI context.
 export const compileCurriculum = (sectionSources) => {
+  const catalog = compileLevels(sectionSources);
+  for (const course of Object.values(catalog)) course.lessons.forEach(balanceExercises);
+  return recycleForgotten(catalog);
+};
+
+const compileLevels = (sectionSources) => {
   const knownVocabulary = new Map();
   const knownGrammar = new Map();
   let previousLesson = null;

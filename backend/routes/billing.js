@@ -53,6 +53,7 @@ router.post('/checkout', async (req, res) => {
       mode: 'subscription',
       line_items: [{ price: PRICE_ID, quantity: 1 }],
       client_reference_id: req.userId,
+      subscription_data: { metadata: { userId: req.userId } },
       success_url: successUrl,
       cancel_url: cancelUrl,
       metadata: { userId: req.userId },

@@ -28,7 +28,7 @@ app.use('/api/transcription', express.json({ limit: '1400kb' }), require('./rout
 app.use(express.json({ limit: '6mb' }));
 
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, message: 'NorvegiaTa API' });
+  res.set('Cache-Control', 'no-store').json({ ok: true, message: 'NorvegiaTa API', lessonCoaching: true });
 });
 
 // Authenticated mobile accounts and validated web sessions share call limits.

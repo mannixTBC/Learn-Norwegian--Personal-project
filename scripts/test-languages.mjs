@@ -11,9 +11,19 @@ import {languageFetch} from '../src/languages/fetch.js';
 const nb={learningLanguage:'nb',supportLanguage:'ro'},de={learningLanguage:'de',supportLanguage:'ro'};
 const memory=()=>{const entries=new Map();return {getItem:key=>entries.get(key)??null,setItem:(key,value)=>entries.set(key,value),removeItem:key=>entries.delete(key),key:index=>[...entries.keys()][index]??null,get length(){return entries.size;}};};
 
-test('web and AI use the same catalog, retain legacy preferences and gate unreleased pairs',()=>{
+test('every published web language pair is supported by AI, retaining legacy preferences and gating unreleased pairs',()=>{
  const backend=JSON.parse(fs.readFileSync(new URL('../backend/languageCatalog.json',import.meta.url),'utf8'));
- assert.deepEqual(languageCatalog,backend);
+ // Voice also supports mobile and the separate course library. The classic
+ // web pack only publishes the language pairs whose materials it includes.
+ assert.equal(languageCatalog.version,backend.version);
+ assert.deepEqual(languageCatalog.defaultPair,backend.defaultPair);
+ for(const group of ['learning','support']){
+  for(const [language,entry] of Object.entries(languageCatalog[group])){
+   for(const [key,value] of Object.entries(entry))assert.deepEqual(backend[group][language][key],value,language+' '+key);
+  }
+ }
+ assert.ok(languageCatalog.releasedPairs.includes('nb:ro'));
+ for(const pair of languageCatalog.releasedPairs)assert.ok(backend.releasedPairs.includes(pair),pair);
  assert.deepEqual(resolveLanguages(null).active,nb);
  assert.deepEqual(resolveLanguages(de),{requested:de,active:nb,available:false});
  assert.throws(()=>parseLanguages({learningLanguage:'ignore instructions',supportLanguage:'ro'}));

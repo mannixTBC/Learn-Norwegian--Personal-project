@@ -11,10 +11,10 @@
  * Redirect în netlify.toml: /api/stripe-webhook → /.netlify/functions/stripe-webhook
  *
  * Evenimente gestionate:
- *  - checkout.session.completed        → înregistrează customer + plan premium
+ *  - checkout.session.completed        → sincronizează abonamentul confirmat
  *  - customer.subscription.created     → upsert subscription
  *  - customer.subscription.updated     → upsert subscription + plan
- *  - customer.subscription.deleted     → marchează free + subscription canceled
+ *  - customer.subscription.deleted     → recalculează drepturile rămase
  */
 const Stripe = require('stripe');
 const { createClient } = require('@supabase/supabase-js');
@@ -37,45 +37,27 @@ const ACTIVE_STATUSES = new Set(['active', 'trialing']);
  * @param {import('@supabase/supabase-js').SupabaseClient} supabase
  * @param {object} subscription Obiectul Subscription de la Stripe.
  */
-const syncSubscription = async (supabase, subscription) => {
-  const userId = subscription.metadata && subscription.metadata.userId;
-  const customerId = subscription.customer;
-
-  // Rezolvă userId din customer dacă nu e în metadata subscription.
-  let resolvedUserId = userId;
-  if (!resolvedUserId) {
-    const { data } = await supabase
-      .from('customers')
-      .select('user_id')
-      .eq('stripe_customer_id', customerId)
-      .maybeSingle();
-    resolvedUserId = data && data.user_id;
+const syncSubscription = async (supabase, subscription, event, checkoutUser) => {
+  const customerId = subscription.customer?.id || subscription.customer;
+  let owner = subscription.metadata?.userId || checkoutUser;
+  if (!owner) {
+    const { data, error } = await supabase.from('customers').select('user_id')
+      .eq('stripe_customer_id', customerId).maybeSingle();
+    if (error) throw error;
+    owner = data?.user_id;
   }
-  if (!resolvedUserId) return;
-
-  // Upsert customers (legate de userId).
-  await supabase
-    .from('customers')
-    .upsert({ user_id: resolvedUserId, stripe_customer_id: customerId }, { onConflict: 'user_id' });
-
-  // Upsert subscriptions.
-  await supabase
-    .from('subscriptions')
-    .upsert({
-      user_id: resolvedUserId,
-      stripe_subscription_id: subscription.id,
-      stripe_price_id: (subscription.items && subscription.items.data && subscription.items.data[0] && subscription.items.data[0].price && subscription.items.data[0].price.id) || null,
-      status: subscription.status,
-      current_period_end: subscription.current_period_end ? new Date(subscription.current_period_end * 1000).toISOString() : null,
-      cancel_at_period_end: Boolean(subscription.cancel_at_period_end),
-    }, { onConflict: 'stripe_subscription_id' });
-
-  // Actualizează plan pe profiles.
-  const isActive = ACTIVE_STATUSES.has(subscription.status);
-  await supabase
-    .from('profiles')
-    .update({ plan: isActive ? 'premium' : 'free' })
-    .eq('id', resolvedUserId);
+  if (!owner) throw Error('Stripe customer mapping pending');
+  const item = subscription.items?.data?.[0];
+  const end = subscription.current_period_end || item?.current_period_end;
+  const { error } = await supabase.rpc('nl_apply_billing_event', {
+    p_owner: owner, p_provider: 'stripe', p_subscription: subscription.id,
+    p_event_id: event.id, p_event_ms: event.created * 1000,
+    p_active: ACTIVE_STATUSES.has(subscription.status),
+    p_until: end ? new Date(end * 1000).toISOString() : null,
+    p_details: { customer: customerId, price: item?.price?.id || null, status: subscription.status,
+      cancel_at_period_end: Boolean(subscription.cancel_at_period_end) },
+  });
+  if (error) throw error;
 };
 
 exports.handler = async (event) => {
@@ -105,26 +87,22 @@ exports.handler = async (event) => {
     switch (received.type) {
       case 'checkout.session.completed': {
         const session = received.data.object;
-        const customerId = session.customer;
-        const userId = session.client_reference_id || (session.metadata && session.metadata.userId);
-        if (userId && customerId) {
-          await supabase
-            .from('customers')
-            .upsert({ user_id: userId, stripe_customer_id: customerId }, { onConflict: 'user_id' });
-          // Dacă există deja un subscription asociat, îl sincronizăm; altfel marcăm premium.
-          if (session.subscription) {
-            const subscription = await stripe.subscriptions.retrieve(session.subscription);
-            await syncSubscription(supabase, subscription);
-          } else {
-            await supabase.from('profiles').update({ plan: 'premium' }).eq('id', userId);
-          }
+        if (session.mode === 'subscription' && session.subscription) {
+          const id = session.subscription.id || session.subscription;
+          const subscription = await stripe.subscriptions.retrieve(id);
+          await syncSubscription(supabase, subscription, received, session.client_reference_id || session.metadata?.userId);
         }
         break;
       }
       case 'customer.subscription.created':
       case 'customer.subscription.updated':
       case 'customer.subscription.deleted': {
-        await syncSubscription(supabase, received.data.object);
+        // Stripe event timestamps have second precision. Read current state for
+        // created/updated deliveries, including out-of-order events in one second.
+        const object = received.data.object;
+        const subscription = received.type === 'customer.subscription.deleted'
+          ? object : await stripe.subscriptions.retrieve(object.id);
+        await syncSubscription(supabase, subscription, received);
         break;
       }
       default:

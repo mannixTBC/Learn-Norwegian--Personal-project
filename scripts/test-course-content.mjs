@@ -16,13 +16,19 @@ for(const [level,bundled] of Object.entries(courseCatalog)){
   items:data.items.filter(item=>item.level===level&&['lesson','level'].includes(item.kind)).map(item=>({
    itemId:item.item_id,kind:item.kind,position:item.position,legacyId:item.legacy_id,payload:item.payload,
    strings:data.translations.find(t=>t.item_id===item.item_id).strings}))};
- const decoded=decodeCourseLevel(document,manifest,level,'ro');
+ const archived=decodeCourseLevel(document,manifest,level,'ro');
+ assert.deepEqual(archived.lessons.map(l=>l.uid),bundled.lessons.map(l=>l.uid));
+ const decoded=decodeCourseLevel(document,manifest,level,'ro',bundled);
  assert.deepEqual(JSON.parse(JSON.stringify(decoded)),JSON.parse(JSON.stringify(bundled)),`Desktop content changed: ${level}`);
  const values=new Map();const storage={getItem:key=>values.get(key),setItem:(key,value)=>values.set(key,value)};
  const repository=createCourseRepository({manifest,storage,fetchLevel:async()=>document});
  assert.equal(repository.level(level,{learningLanguage:'nb',supportLanguage:'ro'},bundled),bundled);
  await repository.refresh(level,'ro');
  assert.equal(repository.level(level,{learningLanguage:'nb',supportLanguage:'ro'},bundled),bundled,'An open lesson must stay pinned');
+ const reopened=createCourseRepository({manifest,storage,fetchLevel:async()=>document});
+ const restored=reopened.level(level,{learningLanguage:'nb',supportLanguage:'ro'},bundled);
+ assert.notEqual(restored,bundled,'Expected a validated cached document');
+ assert.deepEqual(JSON.parse(JSON.stringify(restored)),JSON.parse(JSON.stringify(bundled)));
  assert.throws(()=>decodeCourseLevel({...document,version:'2099.1'},manifest,level,'ro'));
  assert.throws(()=>decodeCourseLevel({...document,items:document.items.slice(1)},manifest,level,'ro'));
 }

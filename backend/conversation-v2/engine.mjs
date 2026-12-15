@@ -1,3 +1,4 @@
+import {hobbyPreference,safeProfile} from './memoryPolicy.mjs';
 import {assent,exchangeProof,interactionReady,groundedCoach} from './pedagogy.mjs';
 import {check, text, validateScenario} from './contract.mjs';
 
@@ -37,8 +38,8 @@ export function readMemory(value, now) {
     && Object.keys(note).every(key => ['text', 'updatedAt'].includes(key)) && text(note.text, 240) && Number.isSafeInteger(note.updatedAt)), 'INVALID_MEMORY');
   check(typeof level === 'string' && level.length <= 300, 'INVALID_MEMORY');
   const stamp = value.levelUpdatedAt;
-  const recent = level.trim() && Number.isSafeInteger(stamp) && stamp <= now && now - stamp < MEMORY_AGE;
-  return {notes: notes.filter(note => note.updatedAt <= now && now - note.updatedAt < MEMORY_AGE).map(note => ({text: note.text.trim(), updatedAt: note.updatedAt})), level: recent ? level.trim() : '', ...(recent ? {levelUpdatedAt: stamp} : {})};
+  const recent = safeProfile(level.trim()) && Number.isSafeInteger(stamp) && stamp <= now && now - stamp < MEMORY_AGE;
+  return {notes: notes.filter(note => hobbyPreference(note.text) && note.updatedAt <= now && now - note.updatedAt < MEMORY_AGE).map(note => ({text: note.text.trim(), updatedAt: note.updatedAt})), level: recent ? level.trim() : '', ...(recent ? {levelUpdatedAt: stamp} : {})};
 }
 
 // Twelve hours: a learner can leave a conversation and resume it the same day.
@@ -246,10 +247,9 @@ export function applyCommand({scenario, session, ownerId, command, evaluation, n
       // A model-generated paraphrase cannot become a durable personal fact.
       const prior = readMemory(session.memory, now) || {notes: [], level: ''};
       const fresh = [...new Set(learned.notes.map(note => note.trim()).filter(note =>
-        command.source === 'text' && command.text.trim() === note && note.length <= 100 &&
-        /^(?:jeg liker|jeg kan lide|i (?:like|love|enjoy)|ich mag|j'aime|j’aime|mi piace|me gusta|eu gosto de|jag gillar|ik hou van) [\p{L} '’-]+[.!]?$/iu.test(note)))];
+        command.source === 'text' && command.text.trim() === note && hobbyPreference(note)))];
       const kept = prior.notes.filter(old => !fresh.some(note => note.toLowerCase() === old.text.toLowerCase()));
-      const profile = next.messages.filter(m => m.role === 'user').length >= 2 && learned.level.trim();
+      const profile = next.messages.filter(m => m.role === 'user').length >= 2 && safeProfile(learned.level.trim());
       next.memory = {...prior, notes: [...kept, ...fresh.map(note => ({text: note, updatedAt: now}))].slice(-8),
         ...(profile ? {level: profile, levelUpdatedAt: now} : {})};
     }
@@ -283,7 +283,7 @@ export function sessionView(session) {
     // An example answers the partner's current line; it disappears once the learner replies.
     example:session.status==='active'&&session.help.findLast(item=>item.example&&item.turn===session.turnCount)?.example||null,
     // For the phone to keep, never for display.
-    ...(['free','live'].includes(session.mode)?{memory:session.memory||null}:{}),
+    ...(['free','live'].includes(session.mode)?{memory:readMemory(session.memory,Date.now())||null}:{}),
     ...(session.mode==='live'?{liveStarted:!!session.liveStarted,transcriptSource:session.transcriptSource||'client_realtime_unverified'}:{}),
     ...(session.focusId?{focusId:session.focusId}:{}),
     ...(session.levelCheck?{interactionReady:interactionReady(session.messages,session.exchange)}:{}),
