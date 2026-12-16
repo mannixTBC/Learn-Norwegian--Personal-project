@@ -66,10 +66,10 @@ test('no stale audio after failure or disconnect, no extra provider call on JSON
   if(mode==='replay')assert.deepEqual(frames,[{revision:1}]);
  }
 });
-function harness(scenario,model){
+function harness(scenario,model,extra={}){
  const ownerId=randomUUID(),id=randomUUID();
  const svc=createConversationService({enabled:true,catalog:[scenario],repository:createMemoryRepository(),
-  evaluate:createAiEvaluator({client:{chat:{completions:{create:model}}},settings:{model:'offline'}})});
+  evaluate:createAiEvaluator({client:{chat:{completions:{create:model}}},settings:{model:'offline',...extra}})});
  const start=()=>svc.start({ownerId,sessionId:id,mode:scenario.kind==='free'?'free':'scenario',supportLanguage:'ro',
   scenarioId:scenario.id,scenarioVersion:scenario.version,variantId:scenario.variants[0].id});
  const command={type:'turn',source:'voice',commandId:randomUUID(),expectedRevision:0,text:'Jeg heter Liv. Hva slags språk lærer du?'};
@@ -123,4 +123,54 @@ test('a level check never streams a preview even if the client requests one',asy
   answer({reply:'Hvordan går det?',usedFactIds:[]}):answer({criteria:scenario.criteria.map(c=>({id:c.id,status:'missing',context:[],evidence:[]})),coach:null,languageNotes:[],exchange:null}));
  await h.start();const s=createTurnStream(res,audio);
  await s.result(await h.send(s));assert.equal(frames.length,1);assert.equal(frames[0].revision,1);
+});
+test('streaming model fallback retries once before any sound and keeps the correct provenance',async()=>{
+ const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
+ for(const unavailable of [true,false]){
+  const {res,frames}=destination(),s=createTurnStream(res,audio);
+  const models=[];
+  const h=harness(scenario,async function*(request){
+    models.push(request.model);
+    if(unavailable&&request.model==='quick')throw Error('offline');
+    yield {choices:[{delta:{content:'{"reply":"Jeg lærer norsk.","coach":null,"languageNotes":[],"remember":[],"levelNote":""}'},finish_reason:'stop'}]};
+  },{streamModel:'quick'});
+  await h.start();await s.result(await h.send(s));
+  assert.deepEqual(models,unavailable?['quick','offline']:['quick']);
+  assert.equal(frames.filter(f=>f.audio).length,1);
+  assert.equal(frames.at(-1).body.messages.at(-1).text,'Jeg lærer norsk.');
+ }
+});
+test('a late or unsafe practice opening cannot replace assessment or append stale speech',async()=>{
+ const scenario=practicalConversations.find(s=>s.id==='practice-nb-study-partner');
+ for(const unsafe of [true,false]){
+  const {res,frames}=destination(),s=createTurnStream(res,audio);
+  const calls=[];
+  const h=harness(scenario,async req=>{
+   const name=req.response_format.json_schema.name;calls.push([name,req.model]);
+   if(name==='conversation_v2_opening'){
+    if(!unsafe)await tick();
+    return answer({lead:unsafe?'Ja, vi har en avtale.':'Du lærer også engelsk.'});
+   }
+   if(name==='conversation_v2_partner'){
+    return (async function*(){yield {choices:[{delta:{content:'{"reply":"Hva heter du?","focusId":"goal-1","usedFactIds":[]}'},finish_reason:'stop'}]};})();
+   }
+   return answer({criteria:scenario.criteria.map(c=>({id:c.id,status:'missing',context:[],evidence:[]})),coach:null,languageNotes:[]});
+  },{streamModel:'quick'});
+  h.command.text='Hei.';
+  await h.start();await s.result(await h.send(s));
+  assert.deepEqual(calls,[['conversation_v2_opening','quick'],['conversation_v2_assessment','offline'],['conversation_v2_partner','offline']]);
+  assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),['Hva heter du?']);
+  assert.ok(frames.at(-1).body.criteria.every(c=>c.status==='missing'));
+ }
+});
+test('a driver may only repeat the verified fare and may never start driving early',()=>{
+ const {earlyPractice}=require('./conversation-v2/practicePolicy.mjs');
+ const scenario=practicalConversations.find(s=>s.id==='practice-nb-taxi-station');
+ const state={variantId:'reference',assessment:[{id:'goal-1',status:'met',evidence:[]}],messages:[{id:'opening',role:'assistant',text:'Hei!'}]};
+ const line='Kjør meg til sentralstasjonen for 120 kroner.';
+ assert.equal(earlyPractice(scenario,state,line).lead,undefined);
+ state.messages.push({id:'fare',role:'assistant',text:'Turen til sentralstasjonen koster 180 kroner.'});
+ assert.equal(earlyPractice(scenario,state,line).lead,'Turen koster cirka 180 kroner.');
+ assert.equal(earlyPractice(scenario,state,'Er det 120 kroner?').lead,undefined);
+ assert.equal(earlyPractice(scenario,state,'Kjør meg til sentralstasjonen for 180 kroner.').lead,'Til sentralstasjonen for cirka 180 kroner.');
 });

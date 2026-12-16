@@ -35,7 +35,7 @@ function mount(app,express,dependencies={}){
   access:dependencies.access||getFreeAccess(),
   canSaveLiveTranscript:async owner=>{const {data,error}=await client.from('voice_transcript_preferences').select('improvement_consent').eq('user_id',owner).maybeSingle();if(error)throw error;return data?.improvement_consent===true;},
   ai:{enabled:process.env.CONVERSATION_V2_AI_ENABLED==='true',getClient:require('./openai').getOpenAI,
-   getSettings:()=>require('./textModel').textModelSettings('chat'),consumeQuota:consumeChatQuota,recordUsage:recordChatUsage,refundQuota:req=>refundChatQuota(req,client),
+   getSettings:()=>({...require('./textModel').textModelSettings('chat'),streamModel:process.env.OPENAI_SCENARIO_STREAM_MODEL||'gpt-4.1-mini'}),consumeQuota:consumeChatQuota,recordUsage:recordChatUsage,refundQuota:req=>refundChatQuota(req,client),
    onAccountingError:event=>console.warn(event.code),onTiming:event=>console.info(JSON.stringify({event:'v2_provider_timing',...event}))},
   live:{enabled:process.env.CONVERSATION_V2_LIVE_ENABLED==='true',getApiKey:()=>process.env.OPENAI_API_KEY,
    model:process.env.OPENAI_REALTIME_MODEL||'gpt-realtime',consumeQuota:liveQuota}});

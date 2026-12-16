@@ -113,15 +113,34 @@ export function earlyPractice(scenario,session,line){
     if(!known&&/^(?:hei[!,.\s]+)?(?:hvor mye koster (?:turen|det)|hva koster turen)[?.!]*$/iu.test(clean))
       return {guarded:true,lead:destinations.nb};
     if(known&&declinesRide.test(clean))return {guarded:true,lead:'Det er helt i orden. Si fra hvis du trenger hjelp.'};
-    if(session.variantId==='reference'&&/^(?:til |jeg (?:vil|skal) til )sentralstasjonen[.,!\s]*(?:takk)?[.!]*$/iu.test(clean))
+    if(!known&&/^(?:til |jeg (?:vil|skal) til )sentralstasjonen[.,!\s]*(?:takk)?[.!]*$/iu.test(clean)){
+      if(session.variantId==='complication')return {guarded:true,lead:'Til busstasjonen, sa du?'};
       return {guarded:true,lead:'Til sentralstasjonen, ja.'};
+    }
+    if(/^(?:nei[.,!\s]+)?(?:jeg (?:sa|mente) |til )?sentralstasjonen[.,!\s]*(?:ikke busstasjonen)?[.!]*$/iu.test(clean)
+        && /\bbusstasjonen\b/iu.test(session.messages.at(-1)?.text||''))return {guarded:true,lead:'Å, du mente sentralstasjonen.'};
+    if(known){
+      const booking=renewedBooking(scenario,session,{id:'pending',text:clean});
+      const priorPrice=booking&&quotedPrice(booking.context[0].quote);
+      if(priorPrice){
+        if(booking.status==='contradicted')return {guarded:true,lead:'Turen koster cirka '+priorPrice+' kroner.'};
+        return {guarded:true,lead:'Til sentralstasjonen for cirka '+priorPrice+' kroner.'};
+      }
+    }
     return {guarded:true};
   }
   if(id==='v2-task-a2'){
-    if(nb&&/^(?:ja[.,!\s]*)?tirsdag (?:er (?:perfekt|greit)|passer(?: (?:bra|fint|meg))?)[.!,\s]*$/iu.test(clean))
+    if(nb&&!session.assessment.some(c=>c.id==='goal-1'&&c.status==='met')&&/^(?:ja[.,!\s]*)?tirsdag (?:er (?:perfekt|greit)|passer(?: (?:bra|fint|meg))?)[.!,\s]*$/iu.test(clean))
       return {guarded:true,lead:'Fint. Vil du beholde møtet på tirsdag eller flytte det?'};
     return {guarded:true};
   }
-  if(id==='v2-study-partner'&&nb&&languageQuestion.test(clean))return {lead:'Jeg lærer norsk.'};
+  if(id==='v2-study-partner'&&nb){
+    if(languageQuestion.test(clean))return {lead:'Jeg lærer norsk.'};
+    if(/^jeg lærer (?:også )?norsk[.,!\s]/iu.test(clean)&&session.messages.some(m=>m.role==='assistant'&&/\blærer (?:også )?norsk\b/iu.test(m.text)))
+      return {lead:'Så hyggelig at vi lærer samme språk!'};
+  }
+  // A correction must not get a guess based on a stale order or an old offer.
+  if(nb&&/^(?:nei|vent|unnskyld|beklager|jeg mente)\b/iu.test(clean))return {guarded:true};
+  if(session.variantId==='complication')return {guarded:true};
   return {};
 }
