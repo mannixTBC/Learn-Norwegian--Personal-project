@@ -137,3 +137,36 @@ test('one authorized read, no second release after atomic commit. Refusals and f
  await assert.rejects(svc.dispatch(session.id,ownerId,command,async()=>{throw Error('denied');}),/denied/);
  assert.deepEqual(events.splice(0),['read']);
 });
+
+test('after a refusal, an explicit booking reuses the actual fare, including spoken numerals',async()=>{
+ const ctx=setup('taxi-station');
+ const [a,b,c]=ctx.session.assessment;
+ const first=turn(ctx.session,'Til sentralstasjonen. Hva koster turen?');
+ const req={id:'user:'+first.commandId,text:first.text};
+ const fare='Turen til sentralstasjonen koster cirka 180 kroner. Vil du ta turen?';
+ ctx.session=run(ctx,first,{criteria:[met(a,req),met(b,req),c],reply:fare});
+ const no=turn(ctx.session,'Nei takk.');
+ const refusal={...c,status:'contradicted',evidence:[{messageId:'user:'+no.commandId,quote:no.text}]};
+ ctx.session=run(ctx,no,{criteria:[met(a,req),met(b,req),refusal],reply:'Det er helt i orden. Si fra hvis du trenger hjelp.'});
+ for(const [text,expected] of [
+  ['Ja, takk. Kjør meg til sentralstasjonen for hundre og åtti kroner.',true],
+  ['Kjør meg til sentralstasjonen for 180 kr.',true],
+  ['Ja takk. Kjør meg til sentralstasjonen for 120 kroner.',false],
+  ['Kjør meg til busstasjonen for 180 kroner.',false],
+  ['Ja.',false],
+  ['Ikke kjør meg til sentralstasjonen for 180 kroner.',false],
+ ]){
+  const command=turn(ctx.session,text);
+  const {evaluate}=evaluator((req,name)=>{
+    if(name==='conversation_v2_partner')return {reply:'Greit.',usedFactIds:[],focusId:''};
+    const t=transcript(req);
+    return {criteria:[met(a,t[1]),met(b,t[1]),{...refusal,evidence:[ref(t[3])]}],languageNotes:[]};
+  });
+  const result=run(ctx,command,await evaluate({...ctx,command}));
+  assert.equal(result.status,expected?'completed':'active',text);
+  if(expected){
+   assert.equal(result.assessment[2].evidence[0].messageId,'user:'+command.commandId);
+   assert.equal(result.assessment[2].context[0].quote,fare);
+  }
+ }
+});

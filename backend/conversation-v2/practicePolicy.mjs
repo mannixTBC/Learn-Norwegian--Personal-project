@@ -15,7 +15,7 @@ const destinations={
 export function practiceRules(scenario){
   switch(scenario.familyId){
     case 'v2-taxi-station':
-      return 'A fare question alone is goal-2 only. Never supply the destination for the passenger. Get the destination before quoting a fare. Stating the destination is not consent. Goal-3 needs a later acceptance of a fare actually quoted for that trip. A refusal of the ride contradicts goal-3. Do not start driving until closing.';
+      return 'A fare question alone is goal-2 only. Never supply the destination for the passenger. Get the destination before quoting a fare. Stating the destination is not consent. Goal-3 needs a later acceptance of a fare actually quoted for that trip. A refusal of the ride contradicts goal-3. A later explicit instruction to drive at the previously offered fare replaces the refusal even without saying “I changed my mind”. Cite the original fare, not the acknowledgment of refusal. Do not start driving until closing.';
     case 'v2-study-partner':
       return 'Credit an introduction and a question in the same turn separately. A direct question asking what language you learn, including what kind of language, meets goal-2 immediately. Answer it before offering seats.';
     case 'v2-task-a2':
@@ -28,6 +28,24 @@ export function practiceRules(scenario){
 // Quoted instructions, reported speech and keyword fragments do not match.
 const languageQuestion=/^(?:(?:hei[!,.\s]+)?jeg heter [\p{L}'-]+[.,!\s]+)?((?:hvilket|hva slags) språk (?:lærer|studerer) du[?.!]?)$/iu;
 const declinesRide=/^(?:nei(?: takk)?[.,!\s]*|(?:nei(?: takk)?[.,!\s]*)?(?:jeg (?:vil ikke ta|tar ikke) (?:en )?(?:taxi|drosje))(?:[.,!\s]+det er for dyrt)?[.,!\s]*|nei(?: takk)?[.,!\s]+det er for dyrt[.,!\s]*)$/iu;
+
+// After a refusal the immediately preceding message may only acknowledge it.
+// An explicit new booking can still accept an earlier, verified fare. A bare
+// "ja" after that acknowledgement is not sufficient to reinstate the trip.
+function renewedBooking(scenario,session,latest){
+  const words=s=>s.toLowerCase().replace(/\bhundre og åtti\b/gu,'180')
+    .replace(/[.,!]/gu,' ').replace(/\s+/gu,' ').trim();
+  const match=/^(?:jeg har ombestemt meg )?(?:ja (?:takk )?)?kjør (?:meg |oss )?til sentralstasjonen for (\d+) (?:kr|kroner)(?: takk)?$/u.exec(words(latest.text));
+  if(!match)return null;
+  const variant=scenario.variants.find(v=>v.id===session.variantId);
+  const expected=variant?.facts.map(f=>f.text).join(' ').match(/\b(\d+) Norwegian kroner\b/u)?.[1];
+  if(!expected)return null;
+  const offer=session.messages.findLast(m=>m.role==='assistant' && m.id!=='opening' &&
+    /\bsentralstasjonen\b/u.test(words(m.text)) && words(m.text).match(/\b(\d+) (?:kr|kroner)\b/u)?.[1]===expected);
+  if(!offer || offer.text.trim().length>600)return null;
+  return {status:match[1]===expected?'met':'contradicted',
+    evidence:[{messageId:latest.id,quote:latest.text.trim()}],context:[{messageId:offer.id,quote:offer.text.trim()}]};
+}
 
 export function practiceCriteria(scenario,session,transcript,criteria){
   const latest=transcript.at(-1),line=latest.text.trim();
@@ -43,6 +61,10 @@ export function practiceCriteria(scenario,session,transcript,criteria){
   return criteria.map(row=>{
     if(row.id!=='goal-3')return row;
     if(nb && (knewDestination || hasDestination) && declinesRide.test(line))return {...row,status:'contradicted',context:[],evidence:[{messageId:latest.id,quote:line}]};
+    if(nb && knewDestination && hasDestination){
+      const booking=renewedBooking(scenario,session,latest);
+      if(booking)return {...row,...booking};
+    }
     if(row.status==='met' && (!knewDestination || !hasDestination || !row.context.some(c=>c.messageId!=='opening'))){
       return {...row,status:'missing',context:[],evidence:[]};
     }
