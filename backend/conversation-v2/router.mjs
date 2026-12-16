@@ -202,8 +202,9 @@ export function createConversationRouter({express, enabled = false, requireAuth,
         const reason=await allow(req,callsProvider?'consume':'check',feature,id);
         if (callsProvider && reason==='trial') trial=feature;
       };
-      const stream=type==='turn' && req.get('X-NordLingo-Turn-Stream')==='1' && req.get('Accept')==='application/x-ndjson'
-        ?createTurnStream(res):undefined;
+      const sse=req.get('Accept')==='text/event-stream';
+      const stream=type==='turn' && req.get('X-NordLingo-Turn-Stream')==='1' && (sse||req.get('Accept')==='application/x-ndjson')
+        ?createTurnStream(res,undefined,sse):undefined;
       let saved=false;
       try {
         const result=await service(req).dispatch(id,req.userId,command,gate,stream);

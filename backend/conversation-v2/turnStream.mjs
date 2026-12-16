@@ -37,7 +37,8 @@ export async function streamedCompletion(stream,key,onFirst){
 // Per-request output. At most one short opening and the rest of the reply.
 // Audio is synthesized as soon as a segment is available. Only the normal
 // service commit can publish criteria, revision, memory or a final result.
-export function createTurnStream(res,render=lessonSpeech){
+export function createTurnStream(res,render=lessonSpeech,sse=false){
+  const frame=event=>sse?'data: '+JSON.stringify(event)+'\n\n':JSON.stringify(event)+'\n';
   let prefix='',language,broken=false,chain=Promise.resolve(),closed=false;
   const controller=new AbortController();
   const stop=()=>{closed=true;controller.abort();};
@@ -45,9 +46,9 @@ export function createTurnStream(res,render=lessonSpeech){
   function emit(event){
     if(closed||res.destroyed||res.writableEnded)return;
     if(!res.headersSent){
-      res.set({'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'private, no-store, no-transform','X-Accel-Buffering':'no'});
+      res.set({'Content-Type':sse?'text/event-stream; charset=utf-8':'application/x-ndjson; charset=utf-8','Cache-Control':'private, no-store, no-transform','X-Accel-Buffering':'no'});
     }
-    res.write(JSON.stringify(event)+'\n');
+    res.write(frame(event));
   }
   function append(text){
     if(!text||closed||broken||text.length>1800)return;
@@ -85,7 +86,7 @@ export function createTurnStream(res,render=lessonSpeech){
     fail(error){
       stop();
       if(!res.headersSent)return false;
-      if(!res.destroyed&&!res.writableEnded)res.end(JSON.stringify({type:'error',code:error instanceof ConversationError?error.code:'V2_UNAVAILABLE'})+'\n');
+      if(!res.destroyed&&!res.writableEnded)res.end(frame({type:'error',code:error instanceof ConversationError?error.code:'V2_UNAVAILABLE'}));
       return true;
     },
   };

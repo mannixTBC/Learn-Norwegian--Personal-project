@@ -33,6 +33,18 @@ test('incremental JSON never reads a partial escape or a feedback field',async()
   assert.equal(r.usage.completion_tokens,5);assert.deepEqual(first,[expected]);
  }
 });
+test('Android SSE flushes complete frames without waiting for the end of the HTTP response',async()=>{
+ const {res}=destination(),events=[];
+ res.set=fields=>assert.match(fields['Content-Type'],/^text\/event-stream/);
+ res.write=frame=>{
+  assert.ok(frame.startsWith('data: ')&&frame.endsWith('\n\n'));
+  events.push(JSON.parse(frame.slice(6)));res.headersSent=true;
+ };
+ const stream=createTurnStream(res,audio,true);
+ stream.start('nb','Hei!');await tick();
+ assert.deepEqual(events.map(e=>e.type),['text','audio']);assert.ok(!res.writableEnded);
+ await stream.result({revision:2});assert.equal(events.at(-1).body.revision,2);
+});
 test('ordered speech even when the second segment arrives first, then a single committed result',async()=>{
  const {res,frames}=destination();let release;
  const gate=new Promise(ok=>{release=ok;});
