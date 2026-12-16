@@ -32,16 +32,19 @@ const declinesRide=/^(?:nei(?: takk)?[.,!\s]*|(?:nei(?: takk)?[.,!\s]*)?(?:jeg (
 // After a refusal the immediately preceding message may only acknowledge it.
 // An explicit new booking can still accept an earlier, verified fare. A bare
 // "ja" after that acknowledgement is not sufficient to reinstate the trip.
+const fareWords=s=>s.toLowerCase().replace(/\bhundre og åtti\b/gu,'180')
+  .replace(/\bhundre og tjue\b/gu,'120').replace(/[.,!]/gu,' ').replace(/\s+/gu,' ').trim();
+const quotedPrice=s=>fareWords(s).match(/\b(\d+) (?:kr|kroner)\b/u)?.[1];
 function renewedBooking(scenario,session,latest){
-  const words=s=>s.toLowerCase().replace(/\bhundre og åtti\b/gu,'180')
-    .replace(/[.,!]/gu,' ').replace(/\s+/gu,' ').trim();
-  const match=/^(?:jeg har ombestemt meg )?(?:ja (?:takk )?)?kjør (?:meg |oss )?til sentralstasjonen for (\d+) (?:kr|kroner)(?: takk)?$/u.exec(words(latest.text));
+  const match=/^(?:jeg har ombestemt meg )?(?:ja (?:takk )?)?kjør (?:meg |oss )?til sentralstasjonen for (\d+) (?:kr|kroner)(?: takk)?$/u.exec(fareWords(latest.text));
   if(!match)return null;
   const variant=scenario.variants.find(v=>v.id===session.variantId);
   const expected=variant?.facts.map(f=>f.text).join(' ').match(/\b(\d+) Norwegian kroner\b/u)?.[1];
   if(!expected)return null;
-  const offer=session.messages.findLast(m=>m.role==='assistant' && m.id!=='opening' &&
-    /\bsentralstasjonen\b/u.test(words(m.text)) && words(m.text).match(/\b(\d+) (?:kr|kroner)\b/u)?.[1]===expected);
+  const destination=session.assessment.find(c=>c.id==='goal-1');
+  const offer=session.messages.findLast((m,i)=>m.role==='assistant' && i>0 &&
+    quotedPrice(m.text)===expected && (/\bsentralstasjonen\b/u.test(fareWords(m.text)) ||
+      (session.variantId==='reference' && destination.evidence.some(e=>e.messageId===session.messages[i-1].id))));
   if(!offer || offer.text.trim().length>600)return null;
   return {status:match[1]===expected?'met':'contradicted',
     evidence:[{messageId:latest.id,quote:latest.text.trim()}],context:[{messageId:offer.id,quote:offer.text.trim()}]};
@@ -78,6 +81,15 @@ export function practiceReply(scenario,criteria,line){
   const nb=scenario.learningLanguage==='nb';
   if(scenario.familyId==='v2-taxi-station'){
     if(nb && status('goal-3')==='contradicted' && declinesRide.test(line.trim()))return {reply:'Det er helt i orden. Si fra hvis du trenger hjelp.',focusId:''};
+    if(nb && status('goal-3')==='contradicted'){
+      const correction=criteria.find(c=>c.id==='goal-3');
+      // Only quote an actual preceding offer. Never invent a cheaper ride.
+      const price=quotedPrice(correction.context[0]?.quote||'');
+      const proposed=quotedPrice(line);
+      if(price && proposed && price!==proposed && correction.evidence.some(ref=>ref.quote===line.trim())){
+        return {reply:'Turen koster cirka '+price+' kroner. Passer det?',focusId:'goal-3'};
+      }
+    }
     if(status('goal-1')==='missing' && status('goal-2')==='met' && status('goal-3')!=='contradicted'){
       return {reply:destinations[scenario.learningLanguage],focusId:'goal-1'};
     }

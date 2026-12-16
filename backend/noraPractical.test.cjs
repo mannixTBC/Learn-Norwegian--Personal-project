@@ -152,6 +152,8 @@ test('after a refusal, an explicit booking reuses the actual fare, including spo
   ['Ja, takk. Kjør meg til sentralstasjonen for hundre og åtti kroner.',true],
   ['Kjør meg til sentralstasjonen for 180 kr.',true],
   ['Ja takk. Kjør meg til sentralstasjonen for 120 kroner.',false],
+  ['Kjør meg til sentralstasjonen for hundre og tjue kroner.',false],
+  ['Kjør meg til sentralstasjonen for 160 kr.',false],
   ['Kjør meg til busstasjonen for 180 kroner.',false],
   ['Ja.',false],
   ['Ikke kjør meg til sentralstasjonen for 180 kroner.',false],
@@ -164,6 +166,11 @@ test('after a refusal, an explicit booking reuses the actual fare, including spo
   });
   const result=run(ctx,command,await evaluate({...ctx,command}));
   assert.equal(result.status,expected?'completed':'active',text);
+  if(/120|160|hundre og tjue/.test(text)){
+   assert.equal(result.assessment[2].status,'contradicted');
+   assert.equal(result.messages.at(-1).text,'Turen koster cirka 180 kroner. Passer det?');
+   assert.equal(result.focusId,'goal-3');
+  }
   if(expected){
    assert.equal(result.assessment[2].evidence[0].messageId,'user:'+command.commandId);
    assert.equal(result.assessment[2].context[0].quote,fare);
