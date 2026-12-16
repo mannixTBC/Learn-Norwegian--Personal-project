@@ -11,6 +11,8 @@ export function createSupabaseRepository(client) {
     return result;
   }
   return {
+    // nl_conversation_v2_store clears the fenced lease atomically on commit.
+    commitReleasesLease: true,
     insert: session => call('insert', session.ownerId, session.id, {snapshot: session}),
     read: (id, ownerId) => call('read', ownerId, id),
     reserve: (id, ownerId, command) => call('reserve', ownerId, id, {command}),

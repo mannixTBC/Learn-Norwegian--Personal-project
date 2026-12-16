@@ -901,7 +901,7 @@ export const batch60Locales={
       "Conveniți asupra unei versiuni justificabile și a unei rațiuni editoriale, recunoscând totodată că reacția publicului rămâne de verificat."
     ],
     [
-      "Interpretarea lacunelor dintr-un arhivă",
+      "Interpretarea lacunelor dintr-o arhivă",
       "Cercetător istoric",
       "Nora, editor de arhivă",
       "Explicați de ce absența plângerilor într-o arhivă păstrată nu dovedește, în sine, o aprobare generală.",

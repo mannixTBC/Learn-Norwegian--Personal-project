@@ -3,8 +3,9 @@ import {partnerStyle,pacing,exchangeProof,interactionReady,groundedCoach} from '
 import {check, text, ConversationError} from './contract.mjs';
 import {readMemory, validateAssessment, validateLanguageNotes, assessmentDisposition, validateReport, levelTestPassMark, REPORT_SKILLS, REPORT_RATINGS} from './engine.mjs';
 import {learningLanguages,supportLanguages,closings} from './languages.mjs';
+import {practiceCriteria,practiceReply,practiceRules} from './practicePolicy.mjs';
 
-export const EVALUATOR_POLICY_VERSION = 'v2-evidence-5';
+export const EVALUATOR_POLICY_VERSION = 'v2-evidence-6';
 const object = properties => ({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
 const string = {type:'string'};
 const ref = object({messageId:string,quote:string});
@@ -109,6 +110,29 @@ export function evaluationContext({scenario,session,command}) {
     levelCheck:!!scenario.levelCheck,mode:session.mode,interaction:scenario.interaction||'service',brief:locale.brief,learnerRole:locale.learnerRole,partnerRole:locale.partnerRole,
     facts:variant.facts,criteria:scenario.criteria},
     transcript:[...session.messages,...(command.type==='turn'?[{id:`user:${command.commandId}`,role:'user',text:command.text,source:command.source}]:[])]};
+}
+
+// References in an assessment often repeat long UUIDs. Send short, local IDs
+// and restore the original IDs before any evidence, correction or coach check.
+function assessmentTranscript(messages){
+  const ids=new Map();
+  const transcript=messages.map((m,i)=>{
+    if(m.id.length<32)return m;
+    const id='m'+i;
+    ids.set(id,m.id);
+    return {...m,id};
+  });
+  const restore=ref=>{if(ids.has(ref?.messageId))ref.messageId=ids.get(ref.messageId);};
+  function restoreIds(data){
+    if(!data)return;
+    if(Array.isArray(data.criteria))for(const row of data.criteria){
+      if(Array.isArray(row?.evidence))row.evidence.forEach(restore);
+      if(Array.isArray(row?.context))row.context.forEach(restore);
+    }
+    if(Array.isArray(data.languageNotes))data.languageNotes.forEach(restore);
+    restore(data.coach);
+  }
+  return {transcript,restoreIds};
 }
 
 function parseCompletion(completion) {
@@ -228,14 +252,23 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
       return {reply:last&&questions(result.reply)?closings[scenario.learningLanguage]:result.reply.trim(),criteria:[],languageNotes,memory:learned,coach:groundedCoach(context.transcript,result.coach),
        provenance:{model:settings.model,policyVersion:'v2-free-4'}};
     }
+    const practice=!scenario.levelCheck;
+    const rules=practice?practiceRules(scenario):'';
+    const compact=practice?assessmentTranscript(context.transcript):null;
+    const guidance=practice?[
+      rules,
+      'Use a single concise exact quote per act when sufficient. Omit context unless needed. For missing acts use empty arrays. Score each distinct act in a multi-part utterance immediately.',
+      session.feedback?.coach?'A grounded coach already exists. Return coach null unless a change of decision invalidated it.':'Keep coach concise, one short sentence each for strength and practice.',
+    ].join('\n'):'';
     let criteria,languageNotes,coach,exchange;
     for(let attempt=0;attempt<2;attempt++) {
       try {
         const result=await complete([
-          {role:'system',content:assessmentRules+'\n'+JSON.stringify({...context.definition,previous:statuses(session.assessment)})
+          {role:'system',content:assessmentRules+'\n'+guidance+'\n'+JSON.stringify({...context.definition,previous:statuses(session.assessment)})
             +(attempt?'\nA previous response failed structural/evidence validation. Recheck every ID and quotation against the transcript; do not invent evidence.':'')},
-          {role:'user',content:JSON.stringify({transcript:context.transcript})},
+          {role:'user',content:JSON.stringify({transcript:compact?.transcript??context.transcript})},
         ],assessmentFormat(scenario),3200);
+        compact?.restoreIds(result);
         check(keys(result,['criteria','languageNotes',...('coach' in result?['coach']:[]),...(scenario.levelCheck&&'exchange' in result?['exchange']:[])]),'INVALID_AI_OUTPUT');
         coach=groundedCoach(context.transcript,result.coach);
         exchange=scenario.levelCheck?exchangeProof(context.transcript,result.exchange)||session.exchange:null;
@@ -255,10 +288,12 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
       }
       return row;
     });
+    if(practice)criteria=practiceCriteria(scenario,session,context.transcript,criteria);
     const {transition,done}=assessmentDisposition(scenario,{...session,messages:context.transcript,exchange},criteria);
     const needsInteraction=!!scenario.levelCheck&&!interactionReady(context.transcript,exchange);
     const actor=closing=>partner([
-      {role:'system',content:actorRules+'\n'+JSON.stringify({...context.definition,assessment:statuses(criteria),needsInteraction,remainingTurns,...(closing?{closing:true}:{})})},
+      {role:'system',content:actorRules+'\n'+rules+'\n'+
+        (practice&&!closing?'The session remains active. No goodbye, final decision or claim of agreement. After a refusal respect it, leave room for an alternative without pressing for consent. Do not make the learner’s decision for them.\n':'')+JSON.stringify({...context.definition,assessment:statuses(criteria),needsInteraction,remainingTurns,...(closing?{closing:true}:{})})},
       ...context.transcript.map(message=>({role:message.role,content:message.text})),
     ],actorFormat,650,value=>value&&keys(value,['reply','usedFactIds',...('focusId' in value?['focusId']:[])]) && text(value.reply,1800) && Array.isArray(value.usedFactIds)
       && new Set(value.usedFactIds).size===value.usedFactIds.length
@@ -266,7 +301,8 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
     // The engine owns completion. Success gets one in-role closing line; if that
     // fails, or the turn limit ended an incomplete task, a neutral fixed closing
     // is used: it cannot add a question, invent an agreement or praise falsely.
-    const speaking=!done?actor(false):transition?.terminal
+    const direct=practice&&!done?practiceReply(scenario,criteria,input.command.text):null;
+    const speaking=!done?(direct??actor(false)):transition?.terminal
       ?actor(true).then(result=>questions(result.reply)?null:result,error=>{if(signal?.aborted)throw error;return null;}):null;
     // Feedback is translated while the partner speaks, not after.
     const [spoken,notes]=await Promise.allSettled([speaking,localizeNotes(languageNotes)]);

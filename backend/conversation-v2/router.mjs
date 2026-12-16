@@ -51,11 +51,6 @@ export function createConversationRouter({express, enabled = false, requireAuth,
     if (!result.allowed) throw premiumRequired(feature);
     return result.reason;
   };
-  const sessionFeature = async (req, id) => {
-    if (!access) return null;
-    const current = await service(req).resume(id, req.userId);
-    return featureFor(current, definitionOf(current));
-  };
   router.delete('/memory',wrap(async(req,res)=>{
     check(req.body?.ownerId===req.userId,'INVALID_COMMAND');
     check(await forgetMemory?.(req.userId)===true,'DATABASE_UNAVAILABLE');
@@ -196,18 +191,18 @@ export function createConversationRouter({express, enabled = false, requireAuth,
       if(type==='liveTranscript')check(await canSaveLiveTranscript?.(req.userId),'UNSUPPORTED_TRANSCRIPT_STORAGE');
       check(req.body && !Object.hasOwn(req.body,'type'),'INVALID_COMMAND');
       const command = {...req.body,type}; validateCommand(command);
-      const id = sessionId(req), feature = type==='liveTranscript' || type==='report' ? null : await sessionFeature(req,id);
-      // A report is limited by the service to a completed level test. Like its turns,
-      // it uses AI quota without consuming the trial for a practical scenario.
+      const id = sessionId(req);
       const callsProvider = type==='turn' || (type==='help' && command.kind==='example');
-      if (!feature || !callsProvider) {
-        if (feature) await allow(req,'check',feature,id);
-        return res.json(await service(req).dispatch(id,req.userId,command));
-      }
-      // Consume the trial before the provider call; a failed first call gives it back.
-      const reason = await allow(req,'consume',feature,id);
-      try {res.json(await service(req).dispatch(id,req.userId,command));}
-      catch (error) {if (reason==='trial') await access.release(req,feature,id); throw error;}
+      let trial;
+      // Gate the dispatch on its own read, before replay, reservation or evaluation.
+      const gate = !access || type==='liveTranscript' || type==='report' ? undefined : async (session,definition) => {
+        const feature=featureFor(session,definition);
+        if (!feature) return;
+        const reason=await allow(req,callsProvider?'consume':'check',feature,id);
+        if (callsProvider && reason==='trial') trial=feature;
+      };
+      try {res.json(await service(req).dispatch(id,req.userId,command,gate));}
+      catch (error) {if (trial) await access.release(req,trial,id); throw error;}
     }));
   }
   router.delete('/sessions/:id', wrap(async(req,res) => res.json(await service(req).delete(sessionId(req),req.userId))));

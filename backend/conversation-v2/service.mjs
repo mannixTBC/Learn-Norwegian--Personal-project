@@ -37,9 +37,11 @@ export function createConversationService({enabled = false, repository, catalog,
       // The durable repository checks owner even for expired sessions.
       return repository.delete(id, ownerId);
     },
-    async dispatch(id, ownerId, command) {
+    async dispatch(id, ownerId, command, beforeDispatch) {
       let session = await read(id, ownerId);
       validateCommand(command);
+      // Authorize even replays. Only the owner-checked snapshot may select a trial.
+      if (beforeDispatch) await beforeDispatch(session, definition(session));
       if (replayReceipt(session, command)) return sessionView(session);
       const report = command.type === 'report';
       // The final report is written once; asking again returns it without a new call.
@@ -78,7 +80,10 @@ export function createConversationService({enabled = false, repository, catalog,
         }
         const next = applyCommand({scenario, session, ownerId, command, evaluation, now: clock()});
         try {
-          if (lease) await repository.commit(id, ownerId, session.revision, next, lease.token);
+          if (lease) {
+            await repository.commit(id, ownerId, session.revision, next, lease.token);
+            if (repository.commitReleasesLease) lease = undefined;
+          }
           else await repository.compareAndSwap(id, session.revision, next);
         }
         catch (error) {
