@@ -169,11 +169,19 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
     // The speech model never scores objectives. Limit its use to the opt-in
     // transport, and fall back to the normal partner before any text is heard.
     const fast=stream&&settings.streamModel&&settings.streamModel!==settings.model?{model:settings.streamModel}:null;
-    let lead='',freeModel=settings.model;
+    let lead='',freeModel=settings.model,speechOpen=true;
     function speakFirst(value){
       if(!stream||lead||!value)return;
       lead=value;
       stream.start(scenario.learningLanguage,value);
+    }
+    // Further sentences of the same reply, in order. Nothing after its first
+    // question is spoken early: a reply with a second question is cut there.
+    function speakNext(part){
+      if(!stream||!lead||!speechOpen)return;
+      if(questions(lead)||!text(part,1800)||questions(part)>1||lead.length+part.length>1700){speechOpen=false;return;}
+      lead+=' '+part;
+      stream.more(scenario.learningLanguage,part);
     }
     function finishSpeech(reply){
       stream?.finishSpeech(scenario.learningLanguage,reply);
@@ -187,7 +195,7 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
         const raw=await client.chat.completions.create({...model,messages,response_format,max_completion_tokens,store:false,
           ...(preview?{stream:true,stream_options:{include_usage:true}}:{})},
           {signal,timeout:Math.min(timeoutMs,deadline-clock()),maxRetries:0});
-        response=preview?await streamedCompletion(raw,preview.key,preview.onFirst):raw;
+        response=preview?await streamedCompletion(raw,preview.key,preview.onFirst,preview.onNext):raw;
         success=true;
       } catch(error) {
         throw new ConversationError(signal?.aborted || clock()>=deadline ? 'EVALUATION_TIMEOUT' : 'AI_PROVIDER_UNAVAILABLE');
@@ -272,7 +280,7 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
        value=>value&&typeof value==='object'&&text(value.reply,1800),last?0:1,stream&&!last?{
          key:'reply',onFirst:first=>{
            if(text(first,1800)&&questions(first)<=1)speakFirst(first);
-         }}:undefined);
+         },onNext:speakNext}:undefined);
       const reply=finishSpeech(last&&questions(result.reply)?closings[scenario.learningLanguage]:result.reply.trim());
       // Memory is optional background: malformed entries are left out, never fatal.
       const learned={notes:(Array.isArray(result.remember)?result.remember:[]).filter(note=>text(note,240)).slice(0,2),

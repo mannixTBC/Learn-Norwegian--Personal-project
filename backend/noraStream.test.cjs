@@ -174,3 +174,47 @@ test('a driver may only repeat the verified fare and may never start driving ear
  assert.equal(earlyPractice(scenario,state,'Er det 120 kroner?').lead,undefined);
  assert.equal(earlyPractice(scenario,state,'Kjør meg til sentralstasjonen for 180 kroner.').lead,'Til sentralstasjonen for cirka 180 kroner.');
 });
+test('every further sentence is handed out once, in order, wherever the tokens split',async()=>{
+ const reply='Jeg liker kaffe. Den koster 25.50 kr kl. 8. Han sa "ja"! Hva med deg?';
+ const raw=JSON.stringify({reply,coach:{reply:'hidden. Not this.'}});
+ for(let i=0;i<=raw.length;i++)for(const step of [0,7]){
+  async function* tokens(){
+   const cuts=step?[raw.slice(0,i),...raw.slice(i).match(new RegExp(`.{1,${step}}`,'gsu'))||[]]:[raw.slice(0,i),raw.slice(i)];
+   for(const content of cuts)yield {choices:[{delta:{content}}]};
+   yield {choices:[{finish_reason:'stop'}]};
+  }
+  const parts=[];
+  await streamedCompletion(tokens(),'reply',s=>parts.push(s),s=>parts.push(s));
+  assert.equal(parts.join(' '),reply);
+  assert.ok(parts.every(part=>/[.!?]"?$/u.test(part)&&!/\d\.$/u.test(part.replace(/kl\. 8\.$/u,''))),parts.join('|'));
+ }
+});
+test('free speech continues sentence by sentence before the reply is complete',async()=>{
+ const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
+ const {res,frames}=destination(),stream=createTurnStream(res,audio);
+ let free;const wait=new Promise(ok=>{free=ok;});
+ const h=harness(scenario,async function* (){
+  yield {choices:[{delta:{content:'{"reply":"Jeg lærer norsk. Det er gøy. Jeg leser hver dag. Hva'}}]};
+  await wait;
+  yield {choices:[{delta:{content:' med deg?","coach":null,"languageNotes":[],"remember":[],"levelNote":""}'},finish_reason:'stop'}]};
+ });
+ await h.start();const pending=h.send(stream);
+ await tick();await tick();
+ assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),['Jeg lærer norsk.','Det er gøy. Jeg leser hver dag.']);
+ assert.ok(!frames.some(f=>f.type==='result'));
+ free();const saved=await pending;await stream.result(saved);
+ assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),['Jeg lærer norsk.','Det er gøy. Jeg leser hver dag.','Hva med deg?']);
+ assert.equal(saved.messages.at(-1).text,'Jeg lærer norsk. Det er gøy. Jeg leser hver dag. Hva med deg?');
+ assert.equal(frames.filter(f=>f.type==='text').at(-1).text,saved.messages.at(-1).text);
+});
+test('nothing is spoken after the first question, and the spoken text is the saved reply',async()=>{
+ const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
+ const {res,frames}=destination(),stream=createTurnStream(res,audio);
+ const h=harness(scenario,async function* (){
+  for(const content of ['{"reply":"Så fint! Hva liker du? ','Liker du kaffe? Jeg liker te.','","coach":null,"languageNotes":[],"remember":[],"levelNote":""}'])yield {choices:[{delta:{content}}]};
+  yield {choices:[{finish_reason:'stop'}]};
+ });
+ await h.start();const saved=await h.send(stream);await stream.result(saved);
+ assert.equal(saved.messages.at(-1).text,'Så fint! Hva liker du?');
+ assert.equal(frames.filter(f=>f.audio).map(f=>f.text).join(' '),'Så fint! Hva liker du?');
+});
