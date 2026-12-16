@@ -37,7 +37,7 @@ export function createConversationService({enabled = false, repository, catalog,
       // The durable repository checks owner even for expired sessions.
       return repository.delete(id, ownerId);
     },
-    async dispatch(id, ownerId, command, beforeDispatch) {
+    async dispatch(id, ownerId, command, beforeDispatch, stream) {
       let session = await read(id, ownerId);
       validateCommand(command);
       // Authorize even replays. Only the owner-checked snapshot may select a trial.
@@ -70,7 +70,8 @@ export function createConversationService({enabled = false, repository, catalog,
           check(session.mode!=='live' && !(example && scenario.kind==='free'),'UNSUPPORTED_MODE');
           check(typeof evaluate === 'function', 'EVALUATOR_UNAVAILABLE');
           const controller = new AbortController(); let timer;
-          const task = example ? {task: 'example'} : report ? {task: 'report'} : {};
+          const task = example ? {task: 'example'} : report ? {task: 'report'} :
+            stream && !scenario.levelCheck ? {stream} : {};
           try {
             evaluation = await Promise.race([
               Promise.resolve().then(() => evaluate({scenario: structuredClone(scenario), session: structuredClone(session), command: structuredClone(command), signal: controller.signal, ...task})),

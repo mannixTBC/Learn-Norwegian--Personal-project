@@ -100,3 +100,28 @@ export function practiceReply(scenario,criteria,line){
   }
   return null;
 }
+
+// A first sentence can be spoken early only if it does not depend on scoring.
+// Keep prices, promises, corrections of the user and decisions in the assessed
+// reply. Taxi and appointment handling have stricter rules and no speculative lead.
+export function earlyPractice(scenario,session,line){
+  const nb=scenario.learningLanguage==='nb',id=scenario.familyId;
+  const clean=line.trim();
+  if(id==='v2-taxi-station'){
+    if(!nb)return {guarded:true};
+    const known=session.assessment.some(c=>c.id==='goal-1'&&c.status==='met');
+    if(!known&&/^(?:hei[!,.\s]+)?(?:hvor mye koster (?:turen|det)|hva koster turen)[?.!]*$/iu.test(clean))
+      return {guarded:true,lead:destinations.nb};
+    if(known&&declinesRide.test(clean))return {guarded:true,lead:'Det er helt i orden. Si fra hvis du trenger hjelp.'};
+    if(session.variantId==='reference'&&/^(?:til |jeg (?:vil|skal) til )sentralstasjonen[.,!\s]*(?:takk)?[.!]*$/iu.test(clean))
+      return {guarded:true,lead:'Til sentralstasjonen, ja.'};
+    return {guarded:true};
+  }
+  if(id==='v2-task-a2'){
+    if(nb&&/^(?:ja[.,!\s]*)?tirsdag (?:er (?:perfekt|greit)|passer(?: (?:bra|fint|meg))?)[.!,\s]*$/iu.test(clean))
+      return {guarded:true,lead:'Fint. Vil du beholde møtet på tirsdag eller flytte det?'};
+    return {guarded:true};
+  }
+  if(id==='v2-study-partner'&&nb&&languageQuestion.test(clean))return {lead:'Jeg lærer norsk.'};
+  return {};
+}

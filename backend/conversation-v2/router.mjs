@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {createTurnStream} from './turnStream.mjs';
 import {check, text, ConversationError, publicScenario} from './contract.mjs';
 import {validateCommand} from './engine.mjs';
 import {supportedPair} from './languages.mjs';
@@ -201,12 +202,25 @@ export function createConversationRouter({express, enabled = false, requireAuth,
         const reason=await allow(req,callsProvider?'consume':'check',feature,id);
         if (callsProvider && reason==='trial') trial=feature;
       };
-      try {res.json(await service(req).dispatch(id,req.userId,command,gate));}
-      catch (error) {if (trial) await access.release(req,trial,id); throw error;}
+      const stream=type==='turn' && req.get('X-NordLingo-Turn-Stream')==='1' && req.get('Accept')==='application/x-ndjson'
+        ?createTurnStream(res):undefined;
+      let saved=false;
+      try {
+        const result=await service(req).dispatch(id,req.userId,command,gate,stream);
+        saved=true;
+        if(stream)await stream.result(result);
+        else res.json(result);
+      } catch (error) {
+        const streamed=stream?.fail(error);
+        if(!saved&&trial)await access.release(req,trial,id);
+        if(!saved)throw error;
+        if(!streamed)res.destroy();
+      }
     }));
   }
   router.delete('/sessions/:id', wrap(async(req,res) => res.json(await service(req).delete(sessionId(req),req.userId))));
   router.use((error,req,res,next) => {
+    if (res.writableEnded) return;
     if (res.headersSent) return next(error);
     const code = error.type === 'entity.too.large' ? 'BODY_TOO_LARGE' : error.type === 'entity.parse.failed' ? 'INVALID_JSON'
       : error instanceof ConversationError || accessCodes.includes(error?.code) ? error.code : 'V2_UNAVAILABLE';

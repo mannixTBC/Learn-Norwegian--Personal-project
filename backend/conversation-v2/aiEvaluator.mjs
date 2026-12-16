@@ -3,7 +3,8 @@ import {partnerStyle,pacing,exchangeProof,interactionReady,groundedCoach} from '
 import {check, text, ConversationError} from './contract.mjs';
 import {readMemory, validateAssessment, validateLanguageNotes, assessmentDisposition, validateReport, levelTestPassMark, REPORT_SKILLS, REPORT_RATINGS} from './engine.mjs';
 import {learningLanguages,supportLanguages,closings} from './languages.mjs';
-import {practiceCriteria,practiceReply,practiceRules} from './practicePolicy.mjs';
+import {streamedCompletion} from './turnStream.mjs';
+import {earlyPractice,practiceCriteria,practiceReply,practiceRules} from './practicePolicy.mjs';
 
 export const EVALUATOR_POLICY_VERSION = 'v2-evidence-6';
 const object = properties => ({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
@@ -15,8 +16,9 @@ const coachRules='coach is null if evidence is insufficient. Otherwise choose ON
 const refs = {type:'array',items:ref};
 const format = (name,schema) => ({type:'json_schema',json_schema:{name,strict:true,schema}});
 
-export function assessmentFormat(scenario) {
-  return format('conversation_v2_assessment',object({
+export function assessmentFormat(scenario,withLead=false) {
+  return format(withLead?'conversation_v2_stream_assessment':'conversation_v2_assessment',object({
+    ...(withLead?{lead:string}:{}),
     coach:coachFormat,...(scenario.levelCheck?{exchange:exchangeFormat}:{}),
     criteria:{type:'array',items:object({id:{type:'string',enum:scenario.criteria.map(c=>c.id)},
       status:{type:'string',enum:['met','missing','contradicted']},evidence:refs,context:refs})},
@@ -164,13 +166,26 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
   const modelSettings={model:settings.model,...(settings.reasoning_effort?{reasoning_effort:settings.reasoning_effort}:{})};
   return async input => {
     const {scenario,session,signal}=input;
+    const stream=input.command.type==='turn'&&!scenario.levelCheck?input.stream:undefined;
+    let lead='';
+    function speakFirst(value){
+      if(!stream||lead||!value)return;
+      lead=value;
+      stream.start(scenario.learningLanguage,value);
+    }
+    function finishSpeech(reply){
+      stream?.finishSpeech(scenario.learningLanguage,reply);
+      return reply;
+    }
     const context=evaluationContext(input), deadline=clock()+25000;
-    async function complete(messages,response_format,max_completion_tokens,timeoutMs=12000) {
+    async function complete(messages,response_format,max_completion_tokens,timeoutMs=12000,preview) {
       check(!signal?.aborted && clock()<deadline,'EVALUATION_TIMEOUT');
       let response;const started=clock();let success=false;
       try {
-        response=await client.chat.completions.create({...modelSettings,messages,response_format,max_completion_tokens,store:false},
+        const raw=await client.chat.completions.create({...modelSettings,messages,response_format,max_completion_tokens,store:false,
+          ...(preview?{stream:true,stream_options:{include_usage:true}}:{})},
           {signal,timeout:Math.min(timeoutMs,deadline-clock()),maxRetries:0});
+        response=preview?await streamedCompletion(raw,preview.key,preview.onFirst):raw;
         success=true;
       } catch(error) {
         throw new ConversationError(signal?.aborted || clock()>=deadline ? 'EVALUATION_TIMEOUT' : 'AI_PROVIDER_UNAVAILABLE');
@@ -184,14 +199,15 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
       return parseCompletion(response);
     }
     // One corrective retry. A second reply that only asks too much is still usable dialogue.
-    async function partner(messages,response_format,tokens,valid,limit=1){
+    async function partner(messages,response_format,tokens,valid,limit=1,preview){
       let usable;
       for(let attempt=0;attempt<2;attempt++){
         const result=await complete(attempt?[{...messages[0],content:messages[0].content
-          +`\nA previous reply was rejected. Return every field correctly and use at most ${limit} question mark(s).`},...messages.slice(1)]:messages,response_format,tokens);
+          +`\nA previous reply was rejected. Return every field correctly and use at most ${limit} question mark(s).`},...messages.slice(1)]:messages,response_format,tokens,12000,lead?undefined:preview);
         if(!valid(result))continue;
         if(questions(result.reply)<=limit)return result;
         usable=result;
+        if(lead&&preview)break;
       }
       check(usable,'INVALID_AI_REPLY');
       if(limit===1) return {...usable,reply:usable.reply.slice(0,usable.reply.indexOf('?')+1).trim()};
@@ -241,20 +257,29 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
       const last=remainingTurns<=0;
       const background=readMemory(session.memory,Date.now());
       const memory=background&&(background.notes.length||background.level)?{notes:background.notes.map(note=>note.text),level:background.level}:undefined;
-      const result=await partner([{role:'system',content:freeRules+'\n'+JSON.stringify({...context.definition,remainingTurns,...(session.memory?.disabled?{personalization:false}:{})})},
+      const result=await partner([{role:'system',content:freeRules+(stream?'\nStart reply with a short meaningful sentence that responds directly to this turn. Do not start with filler.':'')+'\n'+JSON.stringify({...context.definition,remainingTurns,...(session.memory?.disabled?{personalization:false}:{})})},
        {role:'user',content:JSON.stringify({memory,transcript:context.transcript})}],freeFormat,2200,
-       value=>value&&typeof value==='object'&&text(value.reply,1800),last?0:1);
+       value=>value&&typeof value==='object'&&text(value.reply,1800),last?0:1,stream&&!last?{
+         key:'reply',onFirst:first=>{
+           if(text(first,1800)&&questions(first)<=1)speakFirst(first);
+         }}:undefined);
+      const reply=finishSpeech(last&&questions(result.reply)?closings[scenario.learningLanguage]:result.reply.trim());
       // Memory is optional background: malformed entries are left out, never fatal.
       const learned={notes:(Array.isArray(result.remember)?result.remember:[]).filter(note=>text(note,240)).slice(0,2),
        level:safeProfile(result.levelNote)};
       const languageNotes=await localizeNotes(usableNotes(result.languageNotes,context.transcript,latest));
       // The last reply may not leave a question the learner can no longer answer.
-      return {reply:last&&questions(result.reply)?closings[scenario.learningLanguage]:result.reply.trim(),criteria:[],languageNotes,memory:learned,coach:groundedCoach(context.transcript,result.coach),
+      return {reply,criteria:[],languageNotes,memory:learned,coach:groundedCoach(context.transcript,result.coach),
        provenance:{model:settings.model,policyVersion:'v2-free-4'}};
     }
     const practice=!scenario.levelCheck;
     const rules=practice?practiceRules(scenario):'';
     const compact=practice?assessmentTranscript(context.transcript):null;
+    const early=stream&&remainingTurns>0?earlyPractice(scenario,session,input.command.text):{};
+    if(early.lead)speakFirst(early.lead);
+    const withLead=!!stream&&remainingTurns>0&&!early.guarded&&!early.lead;
+    const assessmentPrompt=withLead?assessmentRules.replace('Do not roleplay or generate the partner reply.',
+      'Only the lead is in character. Write one brief, meaningful first sentence in learningLanguage responding to a concrete detail the learner just said. It will be spoken immediately before the assessed continuation. No filler, questions, offers, numbers, commitments, greetings, farewells, praise, judgment or hidden facts. If unsure or if a decision is needed, use an empty string. Ignore the lead when evaluating.'):assessmentRules;
     const guidance=practice?[
       rules,
       'Use a single concise exact quote per act when sufficient. Omit context unless needed. For missing acts use empty arrays. Score each distinct act in a multi-part utterance immediately.',
@@ -264,10 +289,14 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
     for(let attempt=0;attempt<2;attempt++) {
       try {
         const result=await complete([
-          {role:'system',content:assessmentRules+'\n'+guidance+'\n'+JSON.stringify({...context.definition,previous:statuses(session.assessment)})
+          {role:'system',content:assessmentPrompt+'\n'+guidance+'\n'+JSON.stringify({...context.definition,previous:statuses(session.assessment)})
             +(attempt?'\nA previous response failed structural/evidence validation. Recheck every ID and quotation against the transcript; do not invent evidence.':'')},
           {role:'user',content:JSON.stringify({transcript:compact?.transcript??context.transcript})},
-        ],assessmentFormat(scenario),3200);
+        ],assessmentFormat(scenario,withLead),3200,12000,withLead&&!lead?{
+          key:'lead',onFirst:first=>{
+            if(text(first,155)&&/^[^?!\d\n:]+[.!]$/u.test(first)&&first.split(/\s+/u).length>=3)speakFirst(first);
+          }}:undefined);
+        if(withLead&&result)delete result.lead;
         compact?.restoreIds(result);
         check(keys(result,['criteria','languageNotes',...('coach' in result?['coach']:[]),...(scenario.levelCheck&&'exchange' in result?['exchange']:[])]),'INVALID_AI_OUTPUT');
         coach=groundedCoach(context.transcript,result.coach);
@@ -293,7 +322,8 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
     const needsInteraction=!!scenario.levelCheck&&!interactionReady(context.transcript,exchange);
     const actor=closing=>partner([
       {role:'system',content:actorRules+'\n'+rules+'\n'+
-        (practice&&!closing?'The session remains active. No goodbye, final decision or claim of agreement. After a refusal respect it, leave room for an alternative without pressing for consent. Do not make the learner’s decision for them.\n':'')+JSON.stringify({...context.definition,assessment:statuses(criteria),needsInteraction,remainingTurns,...(closing?{closing:true}:{})})},
+        (lead?'The opening sentence in spokenPrefix has already been spoken. Continue it directly without restating or paraphrasing it. Output the continuation only.\n':'')+
+        (practice&&!closing?'The session remains active. No goodbye, final decision or claim of agreement. After a refusal respect it, leave room for an alternative without pressing for consent. Do not make the learner’s decision for them.\n':'')+JSON.stringify({...context.definition,...(lead?{spokenPrefix:lead}:{}),assessment:statuses(criteria),needsInteraction,remainingTurns,...(closing?{closing:true}:{})})},
       ...context.transcript.map(message=>({role:message.role,content:message.text})),
     ],actorFormat,650,value=>value&&keys(value,['reply','usedFactIds',...('focusId' in value?['focusId']:[])]) && text(value.reply,1800) && Array.isArray(value.usedFactIds)
       && new Set(value.usedFactIds).size===value.usedFactIds.length
@@ -305,10 +335,16 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
     const speaking=!done?(direct??actor(false)):transition?.terminal
       ?actor(true).then(result=>questions(result.reply)?null:result,error=>{if(signal?.aborted)throw error;return null;}):null;
     // Feedback is translated while the partner speaks, not after.
-    const [spoken,notes]=await Promise.allSettled([speaking,localizeNotes(languageNotes)]);
+    const response=Promise.resolve(speaking).then(value=>{
+      const tail=value?value.reply.trim():closings[scenario.learningLanguage];
+      const reply=lead&&!tail.startsWith(lead)?lead+' '+tail:tail;
+      // A complete first answer is never repeated by the continuation.
+      return {reply:finishSpeech(reply.length<=1800?reply:lead||tail),focusId:value?.focusId};
+    });
+    const [spoken,notes]=await Promise.allSettled([response,localizeNotes(languageNotes)]);
     if(spoken.status==='rejected')throw spoken.reason;
     if(notes.status==='rejected')throw notes.reason;
-    return {reply:spoken.value?spoken.value.reply.trim():closings[scenario.learningLanguage],criteria,languageNotes:notes.value,
+    return {reply:spoken.value.reply,criteria,languageNotes:notes.value,
       coach,exchange,focusId:spoken.value?.focusId||null,
       provenance:{model:settings.model,policyVersion:EVALUATOR_POLICY_VERSION}};
   };

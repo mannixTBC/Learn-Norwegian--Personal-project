@@ -1,0 +1,114 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {EventEmitter}=require('node:events');
+const {randomUUID}=require('node:crypto');
+const {createTurnStream,streamedCompletion,firstField}=require('./conversation-v2/turnStream.mjs');
+const {createAiEvaluator}=require('./conversation-v2/aiEvaluator.mjs');
+const {createConversationService,createMemoryRepository}=require('./conversation-v2/service.mjs');
+const {practicalConversations}=require('./conversation-v2/practicalCatalog.mjs');
+const {freeConversations}=require('./conversation-v2/freeCatalog.mjs');
+const {levelCheckConversations}=require('./conversation-v2/levelChecks.mjs');
+
+function destination(){
+ const frames=[];
+ const res=Object.assign(new EventEmitter(),{set(){},write(s){this.headersSent=true;frames.push(JSON.parse(s));},end(s){if(s)this.write(s);this.writableEnded=true;},json(value){this.end(JSON.stringify(value));}});
+ return {frames,res};
+}
+const tick=()=>new Promise(r=>setImmediate(r));
+const audio=async({text})=>({audio:Buffer.from(text)});
+test('incremental JSON never reads a partial escape or a feedback field',async()=>{
+ const expected='Han sa "hei". Hva nå?';
+ assert.equal(firstField('{"reply":"Han sa \\"he','reply'),undefined);
+ assert.equal(firstField('{"coach":{"reply":"NEI"}}','reply'),undefined);
+ const raw=JSON.stringify({reply:expected,coach:{reply:'hidden'}});
+ for(let i=0;i<=raw.length;i++){
+  async function* tokens(){
+   for(const content of [raw.slice(0,i),raw.slice(i)])yield {choices:[{delta:{content}}]};
+   yield {choices:[{finish_reason:'stop'}]};
+   yield {choices:[],usage:{completion_tokens:5}};
+  }
+  const first=[];
+  const r=await streamedCompletion(tokens(),'reply',s=>first.push(s));
+  assert.equal(r.usage.completion_tokens,5);assert.deepEqual(first,[expected]);
+ }
+});
+test('ordered speech even when the second segment arrives first, then a single committed result',async()=>{
+ const {res,frames}=destination();let release;
+ const gate=new Promise(ok=>{release=ok;});
+ const stream=createTurnStream(res,async({text})=>{if(text==='A.')await gate;return audio({text});});
+ stream.start('nb','A.');stream.finishSpeech('nb','A. B.');const end=stream.result({revision:1});
+ await tick();assert.deepEqual(frames.map(x=>x.type),['text','text']);
+ release();await end;assert.deepEqual(frames.filter(x=>x.audio).map(x=>x.text),['A.','B.']);
+ assert.equal(frames.at(-1).body.revision,1);
+});
+test('no stale audio after failure or disconnect, no extra provider call on JSON replay',async()=>{
+ for(const mode of ['error','close','no audio','replay']){
+  const {res,frames}=destination();
+  const s=createTurnStream(res,async()=>{throw Error('no TTS');});
+  if(mode!=='replay')s.start('nb','Hei.');
+  if(mode==='error'){s.fail(Error('internal'));assert.equal(frames.at(-1).code,'V2_UNAVAILABLE');}
+  else if(mode==='close')res.emit('close');
+  else await s.result({revision:1});
+  await tick();assert.equal(frames.some(x=>x.audio),false);
+  if(mode==='replay')assert.deepEqual(frames,[{revision:1}]);
+ }
+});
+function harness(scenario,model){
+ const ownerId=randomUUID(),id=randomUUID();
+ const svc=createConversationService({enabled:true,catalog:[scenario],repository:createMemoryRepository(),
+  evaluate:createAiEvaluator({client:{chat:{completions:{create:model}}},settings:{model:'offline'}})});
+ const start=()=>svc.start({ownerId,sessionId:id,mode:scenario.kind==='free'?'free':'scenario',supportLanguage:'ro',
+  scenarioId:scenario.id,scenarioVersion:scenario.version,variantId:scenario.variants[0].id});
+ const command={type:'turn',source:'voice',commandId:randomUUID(),expectedRevision:0,text:'Jeg heter Liv. Hva slags språk lærer du?'};
+ const send=(stream,gate)=>svc.dispatch(id,ownerId,command,gate,stream);
+ return {send,start,command};
+}
+const answer=data=>({choices:[{finish_reason:'stop',message:{content:JSON.stringify(data)}}]});
+test('free speech starts before coaching, same utterance in transcript, no replay audio',async()=>{
+ const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
+ const {res,frames}=destination(),stream=createTurnStream(res,audio);
+ let free;const wait=new Promise(ok=>{free=ok;});let calls=0;
+ const h=harness(scenario,async function* (request){
+  calls++;
+  yield {choices:[{delta:{content:'{"reply":"Jeg lærer norsk. Hva'}}]};
+  await wait;
+  yield {choices:[{delta:{content:' med deg?","coach":null,"languageNotes":[],"remember":[],"levelNote":""}'},finish_reason:'stop'}]};
+ });
+ await h.start();const pending=h.send(stream);
+ await tick();assert.equal(frames.find(f=>f.audio).text,'Jeg lærer norsk.');
+ assert.ok(!frames.some(f=>f.type==='result'));
+ free();const saved=await pending;await stream.result(saved);
+ assert.equal(saved.messages.at(-1).text,'Jeg lærer norsk. Hva med deg?');
+ const replay=destination(),copy=createTurnStream(replay.res,audio);
+ await copy.result(await h.send(copy));assert.equal(calls,1);assert.equal(replay.frames[0].revision,1);
+});
+test('practice streams only after gate and never grants progress in advance',async()=>{
+ const scenario=practicalConversations.find(s=>s.id==='practice-nb-study-partner');
+ const {res,frames}=destination(),stream=createTurnStream(res,audio);
+ let go;const wait=new Promise(ok=>{go=ok;});
+ const h=harness(scenario,async req=>{
+  if(req.response_format.json_schema.name==='conversation_v2_partner'){
+   assert.match(req.messages[0].content,/spokenPrefix/);
+   return answer({reply:'Vil du sitte sammen?',focusId:'goal-3',usedFactIds:[]});
+  }
+  await wait;
+  return answer({criteria:scenario.criteria.map((c,i)=>({id:c.id,status:i?'missing':'met',context:[],evidence:i?[]:[{messageId:'m1',quote:'Jeg heter Liv.'}]})),coach:null,languageNotes:[]});
+ });
+ await h.start();await assert.rejects(h.send(stream,async()=>{throw Error('denied');}),/denied/);
+ assert.equal(frames.length,0);
+ const pending=h.send(stream);await tick();
+ assert.equal(frames.find(f=>f.audio).text,'Jeg lærer norsk.');
+ assert.ok(frames.every(f=>!f.body));go();
+ const saved=await pending;await stream.result(saved);
+ assert.equal(saved.messages.at(-1).text,'Jeg lærer norsk. Vil du sitte sammen?');
+ assert.deepEqual(saved.criteria.map(c=>c.status),['met','met','missing']);
+});
+test('a level check never streams a preview even if the client requests one',async()=>{
+ const scenario=levelCheckConversations.find(s=>s.learningLanguage==='nb');
+ const {res,frames}=destination();
+ const h=harness(scenario,async req=>req.response_format.json_schema.name==='conversation_v2_partner'?
+  answer({reply:'Hvordan går det?',usedFactIds:[]}):answer({criteria:scenario.criteria.map(c=>({id:c.id,status:'missing',context:[],evidence:[]})),coach:null,languageNotes:[],exchange:null}));
+ await h.start();const s=createTurnStream(res,audio);
+ await s.result(await h.send(s));assert.equal(frames.length,1);assert.equal(frames[0].revision,1);
+});
