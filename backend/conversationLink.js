@@ -26,6 +26,19 @@ const known = req => {
 exports.identity = req => { const link = known(req); return link && link.until > Date.now() ? link.identity : undefined; };
 exports.renew = req => { const link = known(req); if (link) link.until = Date.now() + TRUST; };
 
+// The session a link's last turn saved, and what the link may do ahead of a turn.
+let engine;
+exports.sessions = {
+  engine(value) { engine = value; },
+  key: req => known(req)?.secret,
+  has: (req, id) => known(req)?.cache?.id === id,
+  get(req, id, owner, revision) {
+    const cache = known(req)?.cache;
+    return cache && cache.id === id && cache.owner === owner && cache.snapshot.revision === revision ? structuredClone(cache.snapshot) : undefined;
+  },
+  put(req, id, owner, snapshot) { const link = known(req); if (link) link.cache = { id, owner, snapshot:structuredClone(snapshot) }; },
+};
+
 const refuse = (socket, status) => { socket.write('HTTP/1.1 ' + status + '\r\nConnection: close\r\n\r\n'); socket.destroy(); };
 
 // The language the route for dictation tickets would use for this client, or nothing.
@@ -69,7 +82,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
 
   function serve(client, req) {
     const owner = req.userId, secret = randomBytes(32).toString('hex'), token = req.accessToken;
-    const link = { until:Date.now() + TRUST, identity:{ verifiedUser:req.verifiedUser, userId:owner, userEmail:req.userEmail, accessToken:token } };
+    const link = { secret, until:Date.now() + TRUST, identity:{ verifiedUser:req.verifiedUser, userId:owner, userEmail:req.userEmail, accessToken:token } };
     links.set(secret, link); open.set(owner, (open.get(owner) || 0) + 1);
     const language = dictationLanguage(req);
     const turns = new Map();
@@ -90,22 +103,53 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       warm = openDictation(language);
       warmTimer = setTimeout(dropWarm, WARM);
     }
-    function listen(id) {
+    // The turn the app will send if this utterance comes out as heard so far.
+    const expected = turn => turn && uuid.test(turn.session) && uuid.test(turn.commandId) && Number.isSafeInteger(turn.expectedRevision)
+      ? { session:turn.session, commandId:turn.commandId, expectedRevision:turn.expectedRevision } : undefined;
+    // Begins that turn's model work from the words heard so far. It is used only
+    // if the turn then arrives with exactly these words.
+    function ahead(current) {
+      const text = current.text.trim(), turn = current.turn;
+      if (!turn || !engine || !text || text.length > 1200 || text === current.begun) return;
+      const cache = link.cache;
+      if (!cache || cache.id !== turn.session || cache.snapshot.revision !== turn.expectedRevision) return;
+      try {
+        if (engine.prestart(secret, owner, cache.snapshot, { type:'turn', commandId:turn.commandId, expectedRevision:turn.expectedRevision, text, source:'voice' })) current.begun = text;
+      } catch {}
+    }
+    function listen(id, turn) {
       if (typeof id !== 'string' || id.length > 64) return;
       if (!language || dictation) return send({ type:'heard-end', id, ok:false });
       let release;
       try { release = reserve(owner, unlimited(req)); }
       catch (error) { return send({ type:'heard-end', id, ok:false, code:error.code }); }
-      const current = dictation = { id, sent:false, timer:setTimeout(() => current.source.cancel(), 70000) };
+      const current = dictation = { id, sent:false, turn:expected(turn), said:'', text:'', timer:setTimeout(() => current.source.cancel(), 70000) };
+      // The first turn of a link has no remembered session yet: read it while the learner speaks.
+      if (current.turn && engine && link.cache?.id !== current.turn.session) {
+        const wanted = current.turn.session;
+        Promise.resolve().then(() => engine.read(wanted, owner)).then(snapshot => {
+          if (snapshot && snapshot.ownerId === owner && link.cache?.id !== wanted && links.has(secret)) link.cache = { id:wanted, owner, snapshot };
+        }).catch(() => {});
+      }
       const attach = (source, prepared) => {
         current.source = source;
         source.use({
           ready() { send({ type:'listening', id }); },
-          results(event) { send('{"type":"heard","id":' + JSON.stringify(id) + ',"event":' + JSON.stringify(event) + '}'); },
+          results(event) {
+            send('{"type":"heard","id":' + JSON.stringify(id) + ',"event":' + JSON.stringify(event) + '}');
+            // The app's own rule: final parts add up, and the newest part may still change.
+            const part = event.channel?.alternatives?.[0]?.transcript;
+            if (typeof part !== 'string' || !part) return;
+            current.text = [current.said, part].filter(Boolean).join(' ');
+            if (event.is_final) current.said = current.text;
+            if (current.finishing) ahead(current);
+          },
           end(ok) {
             if (current.source !== source) return;
             // A connection prepared earlier that failed before carrying audio is replaced once.
             if (!ok && prepared && !current.sent && !current.cancelled && client.readyState === WebSocket.OPEN) return attach(openDictation(language), false);
+            // What the app keeps is the final parts alone.
+            if (ok && current.finishing) { current.text = current.said; ahead(current); }
             clearTimeout(current.timer); release();
             if (dictation === current) dictation = undefined;
             send({ type:'heard-end', id, ok });
@@ -161,8 +205,12 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       try { message = JSON.parse(data.toString()); } catch { return client.close(1008); }
       if (!message || typeof message !== 'object') return client.close(1008);
       if (message.type === 'prepare') prepare();
-      else if (message.type === 'listen') listen(message.id);
-      else if (message.type === 'finish') { if (dictation?.id === message.id && !dictation.source.finish()) stopDictation(); }
+      else if (message.type === 'listen') listen(message.id, message.turn);
+      else if (message.type === 'finish') {
+        if (dictation?.id !== message.id) return;
+        if (!dictation.source.finish()) return stopDictation();
+        dictation.finishing = true; ahead(dictation);
+      }
       else if (message.type === 'cancel') { if (dictation?.id === message.id) stopDictation(); }
       else if (message.type === 'turn') turn(message);
       else if (message.type === 'abort') { const request = turns.get(message.id); if (request) { turns.delete(message.id); request.destroy(); } }
@@ -175,7 +223,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       const count = (open.get(owner) || 1) - 1;
       if (count) open.set(owner, count); else open.delete(owner);
       for (const request of turns.values()) request.destroy();
-      turns.clear(); stopDictation(); dropWarm();
+      turns.clear(); stopDictation(); dropWarm(); engine?.cancel(secret);
     });
     send({ type:'ready', dictation:!!language });
   }

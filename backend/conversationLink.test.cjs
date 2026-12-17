@@ -166,6 +166,54 @@ test('a prepared connection that died is replaced, and a busy account is told so
   assert.deepEqual(await client.until(m => m.id === 'u3'), {type:'heard-end', id:'u3', ok:false, code:'STT_RATE_LIMIT'});
 });
 
+test('a link remembers the session its turn saved and begins the next turn from the words heard', async t => {
+  const {state, port, connect} = await fixture(t);
+  const begun = [], reads = [], cancelled = [];
+  link.sessions.engine({
+    read: async (id, who) => { reads.push(id); return {id, ownerId:who, revision:4}; },
+    prestart(key, who, snapshot, command) { begun.push({who, revision:snapshot.revision, command}); return true; },
+    cancel(key) { cancelled.push(key); },
+  });
+  t.after(() => link.sessions.engine(undefined));
+  const client = connect();
+  await client.until(m => m.type === 'ready');
+  const commandId = randomUUID();
+  client.say({type:'listen', id:'u5', turn:{session, commandId, expectedRevision:4}});
+  while (!state.stt.made.length) await new Promise(resolve => setTimeout(resolve, 5));
+  const upstream = state.stt.made[0];
+  upstream.accept();
+  await client.until(m => m.type === 'listening');
+  assert.deepEqual(reads, [session]);
+  const heard = (transcript, is_final) => upstream.emit('message', JSON.stringify({type:'Results', is_final, channel:{alternatives:[{transcript}]}}));
+  heard('Jeg liker', true); heard('fis', false);
+  assert.equal(begun.length, 0);
+  client.say({type:'finish', id:'u5'});
+  while (!begun.length) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(begun[0], {who:owner, revision:4, command:{type:'turn', commandId, expectedRevision:4, text:'Jeg liker fis', source:'voice'}});
+  heard('fisk.', true); heard('fisk.', true);
+  assert.deepEqual(begun.map(b => b.command.text), ['Jeg liker fis', 'Jeg liker fisk.', 'Jeg liker fisk. fisk.']);
+  upstream.emit('close', 1000);
+  await client.until(m => m.type === 'heard-end');
+  assert.equal(begun.length, 3);
+  // Another revision than the remembered one begins nothing.
+  client.say({type:'listen', id:'u6', turn:{session, commandId:randomUUID(), expectedRevision:9}});
+  while (state.stt.made.length < 2) await new Promise(resolve => setTimeout(resolve, 5));
+  state.stt.made[1].accept();
+  await client.until(m => m.type === 'listening' && m.id === 'u6');
+  state.stt.made[1].emit('message', JSON.stringify({type:'Results', is_final:true, channel:{alternatives:[{transcript:'Hei'}]}}));
+  client.say({type:'finish', id:'u6'});
+  state.stt.made[1].emit('close', 1000);
+  await client.until(m => m.type === 'heard-end' && m.id === 'u6');
+  assert.equal(begun.length, 3);
+  // The remembered session answers only its own link, session, owner and revision.
+  const request = {headers:{'x-nordlingo-link':'0'.repeat(64), authorization:'Bearer good'}, socket:{remoteAddress:'127.0.0.1'}};
+  assert.equal(link.sessions.key(request), undefined);
+  assert.equal(link.sessions.get(request, session, owner, 4), undefined);
+  const before = cancelled.length;
+  client.socket.close();
+  while (cancelled.length === before) await new Promise(resolve => setTimeout(resolve, 5));
+});
+
 test('closing the link releases what it held', async t => {
   const {state, connect} = await fixture(t);
   const client = connect();
