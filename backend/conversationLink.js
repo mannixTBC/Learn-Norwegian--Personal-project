@@ -1,0 +1,183 @@
+// One socket per open conversation, in both directions, for as long as the
+// screen is open: the learner's dictation goes up, transcripts and Nora's
+// streamed turns come down. The account is checked once when it opens.
+//
+// A turn is still served by the ordinary HTTP route, called inside this
+// process, so quota, access, validation and saving stay in one place.
+const { randomBytes } = require('node:crypto');
+const http = require('node:http');
+const { WebSocket, WebSocketServer } = require('ws');
+
+const PATH = '/api/conversations/v2/link';
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const local = address => ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(address);
+// secret -> the account a link proved. Never leaves this process.
+const links = new Map();
+const open = new Map();
+const TRUST = 10*60000, LIFETIME = 60*60000, WARM = 90000;
+
+const known = req => {
+  const secret = req.headers['x-nordlingo-link'];
+  const link = typeof secret === 'string' && links.get(secret);
+  return link && local(req.socket?.remoteAddress) && req.headers.authorization === 'Bearer ' + link.identity.accessToken ? link : undefined;
+};
+// The account of a turn sent over a link, while its last full check is recent.
+// Afterwards the route checks the same token in full again and renew() restarts the period.
+exports.identity = req => { const link = known(req); return link && link.until > Date.now() ? link.identity : undefined; };
+exports.renew = req => { const link = known(req); if (link) link.until = Date.now() + TRUST; };
+
+const refuse = (socket, status) => { socket.write('HTTP/1.1 ' + status + '\r\nConnection: close\r\n\r\n'); socket.destroy(); };
+
+// The language the route for dictation tickets would use for this client, or nothing.
+function dictationLanguage(req) {
+  if (!process.env.DEEPGRAM_API_KEY) return null;
+  try {
+    const { deepgramEnabled, languageCode } = require('./deepgramTranscription');
+    const { languageMiddleware, requireTranscriptionLanguage } = require('./languageContext');
+    if (!deepgramEnabled()) return null;
+    let language = null;
+    const res = { set() { return res; }, status() { return res; }, json() { return res; } };
+    languageMiddleware({ headers:req.headers, get:name => req.headers[name.toLowerCase()], baseUrl:'/api/transcription', method:'POST', query:{} },
+      res, () => { language = languageCode(requireTranscriptionLanguage()); });
+    return language;
+  } catch { return null; }
+}
+
+// options: port of this server, authenticate (the account check of the HTTP routes),
+// reserve (the shared dictation guard), unlimited(req), openDictation, enabled.
+exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDictation = require('./liveDictation').open,
+  enabled = () => process.env.CONVERSATION_V2_ENABLED === 'true' }) => {
+  const server = new WebSocketServer({ noServer:true, maxPayload:65536 });
+  const agent = new http.Agent({ keepAlive:true });
+  // Returns false when the request is not for the link.
+  return function upgrade(req, socket, head) {
+    if (req.url !== PATH) return false;
+    if (!enabled()) { refuse(socket, '404 Not Found'); return true; }
+    socket.on('error', () => {});
+    let settled = false;
+    const deny = status => { if (!settled) { settled = true; refuse(socket, status); } };
+    const res = { status(code) { this.code = code; return this; }, json() { deny(this.code === 403 ? '403 Forbidden' : this.code >= 500 ? '503 Service Unavailable' : '401 Unauthorized'); return this; } };
+    Promise.resolve(authenticate(req, res, () => {
+      if (settled) return;
+      settled = true;
+      if (socket.destroyed) return;
+      if ((open.get(req.userId) || 0) >= 3) return refuse(socket, '429 Too Many Requests');
+      server.handleUpgrade(req, socket, head, client => serve(client, req));
+    })).catch(() => deny('503 Service Unavailable'));
+    return true;
+  };
+
+  function serve(client, req) {
+    const owner = req.userId, secret = randomBytes(32).toString('hex'), token = req.accessToken;
+    const link = { until:Date.now() + TRUST, identity:{ verifiedUser:req.verifiedUser, userId:owner, userEmail:req.userEmail, accessToken:token } };
+    links.set(secret, link); open.set(owner, (open.get(owner) || 0) + 1);
+    const language = dictationLanguage(req);
+    const turns = new Map();
+    let dictation, warm, warmTimer, beating = true;
+    const send = message => { if (client.readyState === WebSocket.OPEN) client.send(typeof message === 'string' ? message : JSON.stringify(message)); };
+    const life = setTimeout(() => client.close(1000), LIFETIME);
+    const beat = setInterval(() => {
+      if (!beating) return client.terminate();
+      beating = false; client.ping();
+    }, 25000);
+    client.on('pong', () => { beating = true; });
+
+    const dropWarm = () => { clearTimeout(warmTimer); warm?.cancel(); warm = undefined; };
+    // Connects to the transcription provider before the learner speaks, for a short while only.
+    function prepare() {
+      if (!language || dictation || (warm && !warm.ended)) return;
+      dropWarm();
+      warm = openDictation(language);
+      warmTimer = setTimeout(dropWarm, WARM);
+    }
+    function listen(id) {
+      if (typeof id !== 'string' || id.length > 64) return;
+      if (!language || dictation) return send({ type:'heard-end', id, ok:false });
+      let release;
+      try { release = reserve(owner, unlimited(req)); }
+      catch (error) { return send({ type:'heard-end', id, ok:false, code:error.code }); }
+      const current = dictation = { id, sent:false, timer:setTimeout(() => current.source.cancel(), 70000) };
+      const attach = (source, prepared) => {
+        current.source = source;
+        source.use({
+          ready() { send({ type:'listening', id }); },
+          results(event) { send('{"type":"heard","id":' + JSON.stringify(id) + ',"event":' + JSON.stringify(event) + '}'); },
+          end(ok) {
+            if (current.source !== source) return;
+            // A connection prepared earlier that failed before carrying audio is replaced once.
+            if (!ok && prepared && !current.sent && !current.cancelled && client.readyState === WebSocket.OPEN) return attach(openDictation(language), false);
+            clearTimeout(current.timer); release();
+            if (dictation === current) dictation = undefined;
+            send({ type:'heard-end', id, ok });
+          },
+        });
+      };
+      const prepared = warm && !warm.ended ? warm : undefined;
+      warm = undefined; clearTimeout(warmTimer);
+      attach(prepared || openDictation(language), !!prepared);
+    }
+    const stopDictation = () => { if (dictation) { dictation.cancelled = true; dictation.source.cancel(); } };
+
+    function turn({ id, session, body, audio }) {
+      if (typeof id !== 'string' || id.length > 64) return;
+      const fail = status => send({ type:'turn-end', id, status });
+      if (!uuid.test(session) || !body || typeof body !== 'object' || turns.has(id) || turns.size >= 2) return fail(400);
+      const payload = Buffer.from(JSON.stringify(body));
+      if (payload.length > 16000) return fail(413);
+      prepare();
+      const request = http.request({ host:'127.0.0.1', port, agent, method:'POST', path:'/api/conversations/v2/sessions/' + session + '/turns',
+        headers:{ authorization:'Bearer ' + token, 'x-nordlingo-link':secret, 'content-type':'application/json', 'content-length':payload.length,
+          accept:'text/event-stream', 'x-nordlingo-turn-stream':'1', ...(audio === 'wav' ? { 'x-nordlingo-turn-audio':'wav' } : {}),
+          ...(req.headers['x-nordlingo-client'] ? { 'x-nordlingo-client':req.headers['x-nordlingo-client'] } : {}) } });
+      turns.set(id, request);
+      const done = message => { if (turns.get(id) === request) { turns.delete(id); send(message); } };
+      request.on('error', () => done({ type:'turn-end', id, status:0 }));
+      request.on('response', response => {
+        response.setEncoding('utf8');
+        let pending = '';
+        const stream = /text\/event-stream/.test(response.headers['content-type'] || '');
+        response.on('data', chunk => {
+          pending += chunk;
+          if (!stream) { if (pending.length > 200000) request.destroy(); return; }
+          let end;
+          while ((end = pending.indexOf('\n\n')) >= 0) {
+            const frame = pending.slice(0, end); pending = pending.slice(end + 2);
+            if (frame.startsWith('data: ') && turns.get(id) === request) send('{"type":"turn","id":' + JSON.stringify(id) + ',"event":' + frame.slice(6) + '}');
+          }
+        });
+        response.on('error', () => done({ type:'turn-end', id, status:0 }));
+        response.on('end', () => {
+          let json;
+          if (!stream) try { json = JSON.parse(pending); } catch {}
+          done({ type:'turn-end', id, status:response.statusCode, ...(json === undefined ? {} : { body:json }) });
+        });
+      });
+      request.end(payload);
+    }
+
+    client.on('message', (data, binary) => {
+      if (binary) { if (dictation) { dictation.sent = true; if (!dictation.source.audio(data)) stopDictation(); } return; }
+      let message;
+      try { message = JSON.parse(data.toString()); } catch { return client.close(1008); }
+      if (!message || typeof message !== 'object') return client.close(1008);
+      if (message.type === 'prepare') prepare();
+      else if (message.type === 'listen') listen(message.id);
+      else if (message.type === 'finish') { if (dictation?.id === message.id && !dictation.source.finish()) stopDictation(); }
+      else if (message.type === 'cancel') { if (dictation?.id === message.id) stopDictation(); }
+      else if (message.type === 'turn') turn(message);
+      else if (message.type === 'abort') { const request = turns.get(message.id); if (request) { turns.delete(message.id); request.destroy(); } }
+      else client.close(1008);
+    });
+    client.on('error', () => client.terminate());
+    client.on('close', () => {
+      clearTimeout(life); clearInterval(beat);
+      links.delete(secret);
+      const count = (open.get(owner) || 1) - 1;
+      if (count) open.set(owner, count); else open.delete(owner);
+      for (const request of turns.values()) request.destroy();
+      turns.clear(); stopDictation(); dropWarm();
+    });
+    send({ type:'ready', dictation:!!language });
+  }
+};
+exports.PATH = PATH;

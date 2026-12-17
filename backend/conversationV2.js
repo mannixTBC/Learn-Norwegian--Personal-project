@@ -13,7 +13,14 @@ function mount(app,express,dependencies={}){
  const client=dependencies.client||createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}});
  const authenticate=dependencies.authenticate||requireAuth;
  const windows=new Map();
- const auth=(req,res,next)=>authenticate(req,res,()=>{
+ const link=require('./conversationLink');
+ // A turn sent over a conversation link carries the account that link proved.
+ const auth=(req,res,next)=>{
+  const proved=link.identity(req);
+  if(proved){Object.assign(req,proved);return counted(req,res,next);}
+  authenticate(req,res,()=>{link.renew(req);counted(req,res,next);});
+ };
+ const counted=(req,res,next)=>{
   const now=Date.now();
   for(const [id,value] of windows)if(value.until<=now)windows.delete(id);
   const bucket=windows.get(req.userId)||{until:now+60000,total:0,starts:0};
@@ -22,7 +29,7 @@ function mount(app,express,dependencies={}){
   windows.set(req.userId,bucket);
   if(bucket.total>120||bucket.starts>10)return res.status(429).json({code:'V2_QUOTA_EXCEEDED'});
   next();
- });
+ };
  // A live call consumes one durable quota unit. Release the text quota's local
  // concurrency lease immediately; live audio usage is not text-token usage.
  const liveQuota=createLiveQuota(consumeChatQuota,recordChatUsage);

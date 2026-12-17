@@ -38,4 +38,6 @@ router.post('/live', (req,res,next)=>{
     res.json({ticket});
   } catch(error){res.status(error.status || 503).json({error:error.message});}
 });
+// The conversation link draws on the same guard as the ticket route.
+router.reserve = reserve;
 module.exports = router;
