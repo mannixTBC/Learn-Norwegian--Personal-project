@@ -29,7 +29,8 @@ function wholeSentences(text){
 
 // onNext, when given, receives each further part of the reply as soon as it is
 // complete: whole sentences while the reply is written, then what is left of it.
-export async function streamedCompletion(stream,key,onFirst,onNext){
+// onText, when given, receives the reply as far as it has been written.
+export async function streamedCompletion(stream,key,onFirst,onNext,onText){
   let content='',finish_reason,refusal=false,usage,sent=false,spoken=0,closed=false;
   function next(){
     if(!onNext||closed||key!=='reply'||refusal||content.length>12000)return;
@@ -50,6 +51,10 @@ export async function streamedCompletion(stream,key,onFirst,onNext){
     refusal ||= !!choice.delta?.refusal;
     content+=choice.delta?.content||'';
     if(content.length>40000)throw new ConversationError('INVALID_AI_OUTPUT');
+    if(onText&&key==='reply'&&!refusal&&content.length<=12000){
+      const written=writtenReply(content);
+      if(written)onText(written);
+    }
     if(!sent&&!refusal&&content.length<=3000){
       const field=firstField(content,key);
       if(field!==undefined){sent=true;closed=true;onFirst(field);}
@@ -75,10 +80,19 @@ export async function streamedCompletion(stream,key,onFirst,onNext){
 // Per-request output. At most one short opening and the rest of the reply.
 // Audio is synthesized as soon as a segment is available. Only the normal
 // service commit can publish criteria, revision, memory or a final result.
-export function createTurnStream(res,render=lessonSpeech,sse=false){
+// since is when the request arrived. Stage marks are milliseconds from then and
+// carry no transcript, credentials or identity.
+export function createTurnStream(res,render=lessonSpeech,sse=false,since=Date.now(),report=()=>{}){
+  const stages={};
+  const mark=stage=>{stages[stage]??=Date.now()-since;};
   const frame=event=>sse?'data: '+JSON.stringify(event)+'\n\n':JSON.stringify(event)+'\n';
-  let prefix='',language,broken=false,chain=Promise.resolve(),closed=false;
+  let prefix='',shown='',language,broken=false,chain=Promise.resolve(),closed=false;
   const controller=new AbortController();
+  // A reply of many sentences must not open more requests at once than the
+  // speech provider accepts for one account.
+  let active=0;const waiting=[];
+  const slot=()=>new Promise(ok=>{const go=()=>{active++;ok();};if(active<2)go();else waiting.push(go);});
+  const free=()=>{active--;waiting.shift()?.();};
   const stop=()=>{closed=true;controller.abort();};
   res.once('close',stop);
   function emit(event){
@@ -88,24 +102,49 @@ export function createTurnStream(res,render=lessonSpeech,sse=false){
     }
     res.write(frame(event));
   }
+  // The text on screen only grows. A different text is never sent after it.
+  function show(text){
+    if(text.length<=shown.length||!text.startsWith(shown))return;
+    shown=text;emit({type:'text',text});
+  }
   function append(text){
+    // One spelling of whitespace for the screen, the voice and the app's queue.
+    text=typeof text==='string'?text.replace(/\s+/gu,' ').trim():'';
     if(!text||closed||broken||text.length>1800)return;
     const complete=prefix?prefix+' '+text:text;
-    emit({type:'text',text:complete});
+    if(!prefix)mark('sentence');
+    show(complete);
     prefix=complete;
     const bytes=Promise.resolve().then(async()=>{
       const selection=lessonVoiceSelection(language,'nora');
-      const {audio}=await render({text,voice:'nora',...selection,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(6000)])});
-      if(!audio?.length||audio.length>1800000)throw new Error('audio');
-      return audio.toString('base64');
+      await slot();
+      try{
+        for(let attempt=0;;attempt++){
+          try{
+            const {audio}=await render({text,voice:'nora',...selection,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(6000)])});
+            if(!audio?.length||audio.length>1800000)throw new Error('audio');
+            return audio.toString('base64');
+          }catch(error){if(attempt||closed)throw error;}
+        }
+      }finally{free();}
     }).catch(()=>null);
     chain=chain.then(async()=>{
       const audio=await bytes;
       if(!audio){broken=true;return;}
-      if(!broken)emit({type:'audio',text,audio});
+      if(broken)return;
+      const first=stages.voice===undefined;
+      mark('voice');
+      emit({type:'audio',text,audio,...(first?{timing:{...stages}}:{})});
     });
   }
   return {
+    mark,
+    // The reply as far as it is written, before any of it is spoken.
+    preview(text){
+      if(closed||broken||typeof text!=='string')return;
+      const written=text.replace(/\s+/gu,' ').trim();
+      if(written&&written.length<=1800){mark('text');show(written);}
+    },
     start(course,first){
       if(prefix||!first||closed)return;
       language=course;append(first);
@@ -125,6 +164,8 @@ export function createTurnStream(res,render=lessonSpeech,sse=false){
     async result(value){
       if(!prefix){if(!res.destroyed)res.json(value);return;}
       await chain;
+      mark('result');
+      try{report({...stages});}catch{}
       emit({type:'result',body:value});
       if(!closed&&!res.destroyed)res.end();
     },

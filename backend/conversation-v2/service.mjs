@@ -39,9 +39,11 @@ export function createConversationService({enabled = false, repository, catalog,
     },
     async dispatch(id, ownerId, command, beforeDispatch, stream) {
       let session = await read(id, ownerId);
+      stream?.mark?.('read');
       validateCommand(command);
       // Authorize even replays. Only the owner-checked snapshot may select a trial.
       if (beforeDispatch) await beforeDispatch(session, definition(session));
+      stream?.mark?.('gate');
       if (replayReceipt(session, command)) return sessionView(session);
       const report = command.type === 'report';
       // The final report is written once; asking again returns it without a new call.
@@ -57,6 +59,7 @@ export function createConversationService({enabled = false, repository, catalog,
       let lease;
       if (repository.reserve) {
         lease = await repository.reserve(id, ownerId, command);
+        stream?.mark?.('reserve');
         if (lease.replay) return sessionView(lease.snapshot);
         // An explicit memory reset can land between read and reserve without
         // changing the transcript revision. Only use the reserved snapshot.

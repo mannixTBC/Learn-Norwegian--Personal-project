@@ -29,6 +29,7 @@ export function featureFor(session, definition) {
 export function createConversationRouter({express, enabled = false, requireAuth, serviceForRequest, catalog,forgetMemory,issueLiveToken,canSaveLiveTranscript,access,meterVoice,refundQuota}) {
   check(typeof requireAuth === 'function' && typeof serviceForRequest === 'function', 'INVALID_ROUTER_CONFIG');
   const router = express.Router();
+  router.use((req,res,next) => {req.v2ReceivedAt=Date.now();next();});
   router.use((req,res,next) => {res.set('Cache-Control','no-store');
     if (!enabled) return res.status(404).json({code:'V2_DISABLED'}); next();});
   router.use(requireAuth);
@@ -204,7 +205,8 @@ export function createConversationRouter({express, enabled = false, requireAuth,
       };
       const sse=req.get('Accept')==='text/event-stream';
       const stream=type==='turn' && req.get('X-NordLingo-Turn-Stream')==='1' && (sse||req.get('Accept')==='application/x-ndjson')
-        ?createTurnStream(res,undefined,sse):undefined;
+        ?createTurnStream(res,undefined,sse,req.v2ReceivedAt,stages=>console.info(JSON.stringify({event:'v2_turn_timing',...stages}))):undefined;
+      stream?.mark('auth');
       let saved=false;
       try {
         const result=await service(req).dispatch(id,req.userId,command,gate,stream);

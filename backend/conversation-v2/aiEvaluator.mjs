@@ -183,6 +183,15 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
       lead+=' '+part;
       stream.more(scenario.learningLanguage,part);
     }
+    // The reply on screen while it is written, on the first attempt only and
+    // never past its first question, where a reply may still be cut.
+    let shownCall;
+    function showWritten(started,call,written){
+      shownCall??=call;
+      if(!stream?.preview||shownCall!==call)return;
+      const question=written.indexOf('?');
+      stream.preview(question<0?written:written.slice(0,question+1));
+    }
     function finishSpeech(reply){
       stream?.finishSpeech(scenario.learningLanguage,reply);
       return reply;
@@ -195,7 +204,8 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
         const raw=await client.chat.completions.create({...model,messages,response_format,max_completion_tokens,store:false,
           ...(preview?{stream:true,stream_options:{include_usage:true}}:{})},
           {signal,timeout:Math.min(timeoutMs,deadline-clock()),maxRetries:0});
-        response=preview?await streamedCompletion(raw,preview.key,preview.onFirst,preview.onNext):raw;
+        if(preview)stream?.mark?.('model');
+        response=preview?await streamedCompletion(raw,preview.key,preview.onFirst,preview.onNext,preview.onText&&(written=>preview.onText(started,raw,written))):raw;
         success=true;
       } catch(error) {
         throw new ConversationError(signal?.aborted || clock()>=deadline ? 'EVALUATION_TIMEOUT' : 'AI_PROVIDER_UNAVAILABLE');
@@ -225,7 +235,8 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
         if(!valid(result)){check(!lead||!preview,'INVALID_AI_REPLY');freeModel=settings.model;continue;}
         if(questions(result.reply)<=limit)return result;
         usable=result;
-        if(lead&&preview)break;
+        // What the learner already heard or read is kept: it is cut, not replaced.
+        if((lead||shownCall)&&preview)break;
       }
       check(usable,'INVALID_AI_REPLY');
       if(limit===1) return {...usable,reply:usable.reply.slice(0,usable.reply.indexOf('?')+1).trim()};
@@ -280,7 +291,7 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
        value=>value&&typeof value==='object'&&text(value.reply,1800),last?0:1,stream&&!last?{
          key:'reply',onFirst:first=>{
            if(text(first,1800)&&questions(first)<=1)speakFirst(first);
-         },onNext:speakNext}:undefined);
+         },onNext:speakNext,onText:showWritten}:undefined);
       const reply=finishSpeech(last&&questions(result.reply)?closings[scenario.learningLanguage]:result.reply.trim());
       // Memory is optional background: malformed entries are left out, never fatal.
       const learned={notes:(Array.isArray(result.remember)?result.remember:[]).filter(note=>text(note,240)).slice(0,2),

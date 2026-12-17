@@ -218,3 +218,67 @@ test('nothing is spoken after the first question, and the spoken text is the sav
  assert.equal(saved.messages.at(-1).text,'Så fint! Hva liker du?');
  assert.equal(frames.filter(f=>f.audio).map(f=>f.text).join(' '),'Så fint! Hva liker du?');
 });
+test('at most two sentences are synthesized at once, and one failed synthesis is tried again',async()=>{
+ const {res,frames}=destination();let open=0,most=0,failed=false;
+ const stream=createTurnStream(res,async({text})=>{
+  open++;most=Math.max(most,open);await tick();open--;
+  if(text==='C.'&&!failed){failed=true;throw Error('busy');}
+  return audio({text});
+ });
+ stream.start('nb','A.');for(const part of ['B.','C.','D.','E.'])stream.more('nb',part);
+ await stream.result({revision:1});
+ assert.equal(most,2);
+ assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),['A.','B.','C.','D.','E.']);
+});
+test('the model starts while the quota is reserved, and a refused quota speaks nothing and stops the model',async()=>{
+ const {createAiEvaluatorForRequest}=require('./conversation-v2/aiIntegration.mjs');
+ const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
+ for(const refused of [false,true]){
+  const {res,frames}=destination(),stream=createTurnStream(res,audio,false,Date.now()-5);
+  const order=[];let grant,aborted=false;
+  const quota=new Promise((ok,no)=>{grant=()=>refused?no(Object.assign(Error('quota'),{status:429})):ok();});
+  const ownerId=randomUUID(),id=randomUUID();
+  const svc=createConversationService({enabled:true,catalog:[scenario],repository:createMemoryRepository(),
+   evaluate:createAiEvaluatorForRequest({enabled:true,getSettings:()=>({model:'offline'}),recordUsage:async()=>({recorded:true}),
+    consumeQuota:async()=>{order.push('quota');await quota;},
+    getClient:()=>({chat:{completions:{create:async function*(request,options){
+     order.push('model');
+     yield {choices:[{delta:{content:'{"reply":"Jeg lærer norsk. Hva'}}]};
+     await tick();await tick();order.push('spoken:'+frames.length);grant();await tick();await tick();
+     aborted=options.signal.aborted;
+     yield {choices:[{delta:{content:' med deg?","coach":null,"languageNotes":[],"remember":[],"levelNote":""}'},finish_reason:'stop'}]};
+    }}}})})({userId:ownerId})});
+  await svc.start({ownerId,sessionId:id,mode:'free',supportLanguage:'ro',scenarioId:scenario.id,scenarioVersion:scenario.version,variantId:scenario.variants[0].id});
+  const command={type:'turn',source:'voice',commandId:randomUUID(),expectedRevision:0,text:'Jeg heter Liv. Hva slags språk lærer du?'};
+  const pending=svc.dispatch(id,ownerId,command,undefined,stream);
+  if(refused){
+   await assert.rejects(pending,e=>e.code==='V2_QUOTA_EXCEEDED');
+   assert.equal(frames.length,0);assert.equal(aborted,true);
+  }else{
+   const saved=await pending;await stream.result(saved);
+   assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),['Jeg lærer norsk.','Hva med deg?']);
+   const timing=frames.find(f=>f.audio).timing;
+   assert.ok(['quota','model','sentence','voice'].every(stage=>Number.isInteger(timing[stage])),JSON.stringify(timing));
+   assert.equal(frames.filter(f=>f.timing).length,1);
+  }
+  assert.deepEqual(order,['quota','model','spoken:0']);
+ }
+});
+test('the reply appears while it is written, never past its first question and never from a second attempt',async()=>{
+ const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
+ const {res,frames}=destination(),stream=createTurnStream(res,audio);
+ let call=0;
+ const h=harness(scenario,async function* (){
+  const parts=call++?['{"reply":"Noe helt annet. Hva nå?","coach":null,"languageNotes":[],"remember":[],"levelNote":""}']
+   :['{"reply":"Jeg','  lærer\\nnorsk. Det er',' gøy. Hva med deg? Liker du',' te? Ja.","coach":null,"languageNotes":[],"remember":[],"levelNote":""}'];
+  for(const content of parts)yield {choices:[{delta:{content}}]};
+  yield {choices:[{finish_reason:'stop'}]};
+ });
+ await h.start();const saved=await h.send(stream);await stream.result(saved);
+ const texts=frames.filter(f=>f.type==='text').map(f=>f.text);
+ assert.equal(texts[0],'Jeg');
+ assert.ok(texts.includes('Jeg lærer norsk. Det er'));
+ assert.ok(texts.every((text,i)=>!i||text.startsWith(texts[i-1])),texts.join('|'));
+ assert.equal(texts.at(-1),'Jeg lærer norsk. Det er gøy. Hva med deg?');
+ assert.equal(frames.filter(f=>f.audio).map(f=>f.text).join(' '),texts.at(-1));
+});

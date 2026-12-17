@@ -21,11 +21,26 @@ export function createAiEvaluatorForRequest({enabled=false,getClient,getSettings
     let usage={prompt_tokens:0,completion_tokens:0,prompt_tokens_details:{cached_tokens:0}};
     // Resolve config before consuming a learner's quota.
     const evaluate=createAiEvaluator({client:getClient(),settings:getSettings(),onTiming,onUsage:part=>{usage=addUsage(usage,part);}});
-    try {await consumeQuota(req);}
+    // The model starts while the quota is reserved. Nothing reaches the learner
+    // before the quota is granted, and a refused turn stops its model call.
+    const stop=new AbortController();
+    const quota=Promise.resolve().then(()=>consumeQuota(req));
+    const granted=quota.then(()=>{input.stream?.mark?.('quota');});
+    granted.catch(()=>{});
+    const held=input.stream&&{...input.stream,
+      preview:(...args)=>{granted.then(()=>input.stream.preview(...args),()=>{});},
+      start:(...args)=>{granted.then(()=>input.stream.start(...args),()=>{});},
+      more:(...args)=>{granted.then(()=>input.stream.more(...args),()=>{});},
+      finishSpeech:(...args)=>{granted.then(()=>input.stream.finishSpeech(...args),()=>{});}};
+    const work=Promise.resolve().then(()=>evaluate({...input,...(held?{stream:held}:{}),
+      signal:input.signal?AbortSignal.any([input.signal,stop.signal]):stop.signal}));
+    work.catch(()=>{});
+    try {await quota;}
     catch(error) {
+      stop.abort();await work.catch(()=>{});
       throw new ConversationError(error?.status===429 || error?.isChatQuotaError ? 'V2_QUOTA_EXCEEDED' : 'V2_QUOTA_UNAVAILABLE');
     }
-    try {return await evaluate(input);}
+    try {return await work;}
     catch(error) {
       if(typeof refundQuota==='function') {
         try {await refundQuota(req);} catch {try{onAccountingError({code:'V2_QUOTA_REFUND_FAILED'});}catch{}}
