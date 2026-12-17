@@ -26,12 +26,19 @@ export function featureFor(session, definition) {
 }
 
 // Mount before the backend's broad JSON parser. No caller-supplied owner or evaluation.
-export function createConversationRouter({express, enabled = false, requireAuth, serviceForRequest, catalog,forgetMemory,issueLiveToken,canSaveLiveTranscript,access,meterVoice,refundQuota}) {
+export function createConversationRouter({express, enabled = false, requireAuth, serviceForRequest, catalog,forgetMemory,issueLiveToken,canSaveLiveTranscript,access,meterVoice,refundQuota,readEarly}) {
   check(typeof requireAuth === 'function' && typeof serviceForRequest === 'function', 'INVALID_ROUTER_CONFIG');
   const router = express.Router();
   router.use((req,res,next) => {req.v2ReceivedAt=Date.now();next();});
   router.use((req,res,next) => {res.set('Cache-Control','no-store');
     if (!enabled) return res.status(404).json({code:'V2_DISABLED'}); next();});
+  // A streamed turn may read its session while the account is checked. The
+  // snapshot is used only once that check confirms the same owner.
+  router.use((req,res,next) => {
+    const id=req.method==='POST'&&req.get('X-NordLingo-Turn-Stream')==='1'&&/^\/sessions\/([^/]+)\/turns$/.exec(req.path)?.[1];
+    if (readEarly && uuid(id)) {req.v2Early=Promise.resolve().then(()=>readEarly(req,id));req.v2Early.catch(()=>{});}
+    next();
+  });
   router.use(requireAuth);
   router.use((req,res,next) => {
     if (!uuid(req.userId)) return res.status(401).json({code:'AUTH_REQUIRED'});

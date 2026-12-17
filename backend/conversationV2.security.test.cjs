@@ -96,3 +96,29 @@ test('negotiation consumes exactly the reserved seconds and settlement waits for
  assert.equal((await post('live-usage',{action:'finish'})).ok,true);
  assert.equal(saved,null);assert.deepEqual(events.slice(-2),['hangup','finish']);
 });
+
+test('a streamed turn reads its session while the account is checked, and only for the confirmed owner',async()=>{
+ const express=require('express');
+ const {mountConversationV2}=await import('./conversation-v2/mount.mjs');
+ const {freeConversations}=await import('./conversation-v2/freeCatalog.mjs');
+ const owner='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-222222222222',id='33333333-3333-4333-8333-333333333333';
+ for(const scenario of [{claimed:owner,stream:true,reads:[owner]},{claimed:other,stream:true,reads:[other,owner]},
+   {claimed:null,stream:true,reads:[owner]},{claimed:owner,stream:false,reads:[owner]}]){
+  const events=[];
+  const client={rpc:(name,args)=>{events.push(args.p_operation+':'+args.p_owner);return Promise.resolve({data:null,error:null});}};
+  const app=express();
+  mountConversationV2(app,{enabled:true,express,client,catalog:freeConversations,verifiedOwner:async()=>scenario.claimed,
+   requireAuth:(req,res,next)=>setTimeout(()=>{events.push('auth');req.userId=owner;next();},30)});
+  const server=app.listen(0);await new Promise(r=>server.once('listening',r));
+  try{
+   const response=await fetch(`http://127.0.0.1:${server.address().port}/api/conversations/v2/sessions/${id}/turns`,{method:'POST',
+    headers:{'Content-Type':'application/json',...(scenario.stream?{Accept:'text/event-stream','X-NordLingo-Turn-Stream':'1'}:{})},
+    body:JSON.stringify({commandId:'c1',expectedRevision:0,text:'Hei',source:'text'})});
+   // The session does not exist: the turn is refused the same way with or without the early read.
+   assert.equal(response.status,404);await response.text();
+   assert.deepEqual(events.filter(e=>e.startsWith('read:')),scenario.reads.map(o=>'read:'+o));
+   // Only a streamed turn with a locally proven identity reads before the account check ends.
+   assert.equal(events[0]==='read:'+scenario.claimed,scenario.stream&&!!scenario.claimed);
+  }finally{await new Promise(r=>server.close(r));}
+ }
+});

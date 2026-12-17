@@ -101,7 +101,24 @@ async function requireTurnClaims(req, res, next) {
   }
 }
 
+// The caller's id when the token proves it locally (asymmetric signature,
+// no network call). Anything else returns null. This never replaces requireAuth.
+async function verifiedOwner(req) {
+  try {
+    const token = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1];
+    if (!token || !supabaseAdmin) return null;
+    const alg = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString()).alg;
+    if (typeof alg !== 'string' || alg.startsWith('HS')) return null;
+    const {data,error} = await supabaseAdmin.auth.getClaims(token);
+    const claims = data?.claims;
+    if (error || !claims?.sub || claims.is_anonymous === true || claims.iss !== SUPABASE_URL + '/auth/v1'
+        || claims.aud !== 'authenticated' || claims.role !== 'authenticated') return null;
+    return claims.sub;
+  } catch { return null; }
+}
+
 module.exports = {
+  verifiedOwner,
   requireTurnClaims,
   requireAuth,
   getSupabase,

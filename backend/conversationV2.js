@@ -1,7 +1,7 @@
 const {createClient}=require('@supabase/supabase-js');
 const {mountConversationV2}=require('./conversation-v2/mount.mjs');
 const {pilotScenarios}=require('./conversation-v2/pilot.mjs');
-const {requireAuth}=require('./middleware/authSupabaseUser');
+const {requireAuth,verifiedOwner}=require('./middleware/authSupabaseUser');
 const {consumeChatQuota,recordChatUsage,refundChatQuota}=require('./chatUsage');
 const {getFreeAccess}=require('./freeAccess');
 
@@ -26,7 +26,7 @@ function mount(app,express,dependencies={}){
  // A live call consumes one durable quota unit. Release the text quota's local
  // concurrency lease immediately; live audio usage is not text-token usage.
  const liveQuota=createLiveQuota(consumeChatQuota,recordChatUsage);
- mountConversationV2(app,{enabled:true,express,requireAuth:auth,client,catalog:pilotScenarios,
+ mountConversationV2(app,{enabled:true,express,requireAuth:auth,client,catalog:pilotScenarios,verifiedOwner:dependencies.authenticate?dependencies.verifiedOwner:verifiedOwner,
   meterVoice:async (req,id,action,trial=false)=>{
    const {data,error}=await client.rpc('nl_meter_voice',{p_owner:req.userId,p_action:action,p_session:id,p_trial:trial});
    if(error||!data)throw new Error('LIVE_USAGE_UNAVAILABLE');

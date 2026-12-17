@@ -212,7 +212,7 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
       } finally {
         // No transcript, credentials or user identity in operational measurements.
         try{onTiming({stage:response_format.json_schema.name,turn:session.turnCount+1,
-          promptTokens:response?.usage?.prompt_tokens,completionTokens:response?.usage?.completion_tokens,durationMs:Math.max(0,clock()-started),success});}catch{}
+          promptTokens:response?.usage?.prompt_tokens,cachedTokens:response?.usage?.prompt_tokens_details?.cached_tokens,completionTokens:response?.usage?.completion_tokens,durationMs:Math.max(0,clock()-started),success});}catch{}
       }
       if(response?.usage)onUsage(response.usage);
       check(!signal?.aborted && clock()<deadline,'EVALUATION_TIMEOUT');
