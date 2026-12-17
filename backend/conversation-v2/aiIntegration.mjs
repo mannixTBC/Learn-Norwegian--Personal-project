@@ -29,6 +29,7 @@ export function createAiEvaluatorForRequest({enabled=false,getClient,getSettings
     granted.catch(()=>{});
     const held=input.stream&&{...input.stream,
       preview:(...args)=>{granted.then(()=>input.stream.preview(...args),()=>{});},
+      anticipate:(...args)=>{granted.then(()=>input.stream.anticipate?.(...args),()=>{});},
       start:(...args)=>{granted.then(()=>input.stream.start(...args),()=>{});},
       more:(...args)=>{granted.then(()=>input.stream.more(...args),()=>{});},
       finishSpeech:(...args)=>{granted.then(()=>input.stream.finishSpeech(...args),()=>{});}};

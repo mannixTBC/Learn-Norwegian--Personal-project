@@ -10,7 +10,7 @@ import {levelCheckConversations} from './levelChecks.mjs';
 
 // Explicit opt-in composition; no env loading, credentials, imports from V1 or network on import.
 // evaluateForRequest must wrap model calls with existing quota/usage accounting.
-export function mountConversationV2(app,{enabled=false,express,requireAuth,client,catalog,evaluateForRequest,ai,live,canSaveLiveTranscript,access,meterVoice,verifiedOwner}) {
+export function mountConversationV2(app,{enabled=false,express,requireAuth,client,catalog,evaluateForRequest,ai,live,canSaveLiveTranscript,access,meterVoice,verifiedOwner,openSpeech}) {
   if (!enabled) return false;
   check(Array.isArray(catalog) && catalog.length > 0,'INVALID_CATALOG');
   catalog=[...catalog,...[...freeConversations,...previousPracticalConversations,...practicalConversations,...levelCheckConversations].filter(f=>!catalog.some(s=>s.id===f.id&&s.version===f.version))];
@@ -36,7 +36,7 @@ export function mountConversationV2(app,{enabled=false,express,requireAuth,clien
       return found&&found.owner===owner&&found.id===id?found.snapshot:repository.read(id,owner);
     }};
   };
-  app.use('/api/conversations/v2',createConversationRouter({express,enabled:true,requireAuth,readEarly,catalog,canSaveLiveTranscript,access,meterVoice,refundQuota:ai?.refundQuota,issueLiveToken,
+  app.use('/api/conversations/v2',createConversationRouter({express,enabled:true,requireAuth,readEarly,openSpeech,catalog,canSaveLiveTranscript,access,meterVoice,refundQuota:ai?.refundQuota,issueLiveToken,
     forgetMemory:async owner=>{
       const {data,error}=await client.rpc('nl_forget_conversation_memory',{p_owner:owner});
       return !error && data===true;

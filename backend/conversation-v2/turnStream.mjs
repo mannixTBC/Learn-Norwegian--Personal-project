@@ -82,7 +82,8 @@ export async function streamedCompletion(stream,key,onFirst,onNext,onText){
 // service commit can publish criteria, revision, memory or a final result.
 // since is when the request arrived. Stage marks are milliseconds from then and
 // carry no transcript, credentials or identity.
-export function createTurnStream(res,render=lessonSpeech,sse=false,since=Date.now(),report=()=>{}){
+// open, when given, starts a sentence's speech before the sentence is complete.
+export function createTurnStream(res,render=lessonSpeech,sse=false,since=Date.now(),report=()=>{},open){
   const stages={};
   const mark=stage=>{stages[stage]??=Date.now()-since;};
   const frame=event=>sse?'data: '+JSON.stringify(event)+'\n\n':JSON.stringify(event)+'\n';
@@ -93,7 +94,11 @@ export function createTurnStream(res,render=lessonSpeech,sse=false,since=Date.no
   let active=0;const waiting=[];
   const slot=()=>new Promise(ok=>{const go=()=>{active++;ok();};if(active<2)go();else waiting.push(go);});
   const free=()=>{active--;waiting.shift()?.();};
-  const stop=()=>{closed=true;controller.abort();};
+  // The first sentence may be spoken ahead: early is its open speech and sent
+  // the text already handed to it. null means no further attempt this turn.
+  let early,sent='';
+  const drop=()=>{try{early?.cancel();}catch{}early=null;};
+  const stop=()=>{closed=true;drop();controller.abort();};
   res.once('close',stop);
   function emit(event){
     if(closed||res.destroyed||res.writableEnded)return;
@@ -112,10 +117,23 @@ export function createTurnStream(res,render=lessonSpeech,sse=false,since=Date.no
     text=typeof text==='string'?text.replace(/\s+/gu,' ').trim():'';
     if(!text||closed||broken||text.length>1800)return;
     const complete=prefix?prefix+' '+text:text;
+    // Speech begun ahead is used only when it began with this very sentence.
+    let ahead;
+    if(!prefix&&early){
+      const rest=text.startsWith(sent)?text.slice(sent.length):text+' '===sent?'':undefined;
+      if(rest===undefined)drop();
+      else{
+        const speech=early;early=null;let timer;
+        ahead=Promise.race([speech.finish(rest),new Promise((_,no)=>{timer=setTimeout(no,4000);})])
+          .then(audio=>{if(!audio?.length||audio.length>1800000)throw new Error('audio');return {audio:audio.toString('base64'),format:'wav'};})
+          .catch(()=>{try{speech.cancel();}catch{}return null;}).finally(()=>clearTimeout(timer));
+      }
+    }else if(!prefix)early=null;
     if(!prefix)mark('sentence');
     show(complete);
     prefix=complete;
-    const bytes=Promise.resolve().then(async()=>{
+    const bytes=Promise.resolve(ahead).then(async ready=>{
+      if(ready)return ready;
       const selection=lessonVoiceSelection(language,'nora');
       await slot();
       try{
@@ -123,18 +141,18 @@ export function createTurnStream(res,render=lessonSpeech,sse=false,since=Date.no
           try{
             const {audio}=await render({text,voice:'nora',...selection,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(6000)])});
             if(!audio?.length||audio.length>1800000)throw new Error('audio');
-            return audio.toString('base64');
+            return {audio:audio.toString('base64')};
           }catch(error){if(attempt||closed)throw error;}
         }
       }finally{free();}
     }).catch(()=>null);
     chain=chain.then(async()=>{
-      const audio=await bytes;
-      if(!audio){broken=true;return;}
+      const spoken=await bytes;
+      if(!spoken){broken=true;return;}
       if(broken)return;
       const first=stages.voice===undefined;
       mark('voice');
-      emit({type:'audio',text,audio,...(first?{timing:{...stages}}:{})});
+      emit({type:'audio',text,...spoken,...(first?{timing:{...stages}}:{})});
     });
   }
   return {
@@ -144,6 +162,21 @@ export function createTurnStream(res,render=lessonSpeech,sse=false,since=Date.no
       if(closed||broken||typeof text!=='string')return;
       const written=text.replace(/\s+/gu,' ').trim();
       if(written&&written.length<=1800){mark('text');show(written);}
+    },
+    // The first sentence as far as it is written. Whole words are handed to
+    // the voice in groups, never past the end of the sentence.
+    anticipate(course,written){
+      if(!open||prefix||closed||broken||early===null||typeof written!=='string')return;
+      let text=written.replace(/\s+/gu,' ').trimStart();
+      const end=/[.!?…]["”»')\]]* /u.exec(text);
+      text=end?text.slice(0,end.index+end[0].length):text.slice(0,text.lastIndexOf(' ')+1);
+      if(!text.startsWith(sent))return drop();
+      const next=text.slice(sent.length);
+      if(next.length<12||text.length>300)return;
+      try{early??=open({voice:'nora',...lessonVoiceSelection(course,'nora'),signal:controller.signal})||null;}catch{early=null;}
+      if(!early)return;
+      mark('ahead');
+      early.push(next);sent=text;
     },
     start(course,first){
       if(prefix||!first||closed)return;
@@ -164,6 +197,7 @@ export function createTurnStream(res,render=lessonSpeech,sse=false,since=Date.no
     async result(value){
       if(!prefix){if(!res.destroyed)res.json(value);return;}
       await chain;
+      drop();
       mark('result');
       try{report({...stages});}catch{}
       emit({type:'result',body:value});

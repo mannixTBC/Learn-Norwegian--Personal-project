@@ -189,6 +189,7 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
     function showWritten(started,call,written){
       shownCall??=call;
       if(!stream?.preview||shownCall!==call)return;
+      if(!lead)stream.anticipate?.(scenario.learningLanguage,written);
       const question=written.indexOf('?');
       stream.preview(question<0?written:written.slice(0,question+1));
     }
@@ -286,8 +287,10 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
       const last=remainingTurns<=0;
       const background=readMemory(session.memory,Date.now());
       const memory=background&&(background.notes.length||background.level)?{notes:background.notes.map(note=>note.text),level:background.level}:undefined;
-      const result=await partner([{role:'system',content:freeRules+(stream?'\nAnswer the latest turn immediately in a short first sentence (usually 3–7 words). No generic opening or echo. Use the most recent correction when recalling a plan. Avoid repeating a previous question.':'')+'\n'+JSON.stringify({...context.definition,remainingTurns,...(session.memory?.disabled?{personalization:false}:{})})},
-       {role:'user',content:JSON.stringify({memory,transcript:context.transcript})}],freeFormat,2200,
+      // What changes every turn goes last, so the provider can reuse the unchanged start of the prompt.
+      const {pace,...fixed}=context.definition;
+      const result=await partner([{role:'system',content:freeRules+(stream?'\nAnswer the latest turn immediately in a short first sentence (usually 3–7 words). No generic opening or echo. Use the most recent correction when recalling a plan. Avoid repeating a previous question.':'')+'\n'+JSON.stringify({...fixed,...(session.memory?.disabled?{personalization:false}:{})})},
+       {role:'user',content:JSON.stringify({memory,transcript:context.transcript,pace,remainingTurns})}],freeFormat,2200,
        value=>value&&typeof value==='object'&&text(value.reply,1800),last?0:1,stream&&!last?{
          key:'reply',onFirst:first=>{
            if(text(first,1800)&&questions(first)<=1)speakFirst(first);

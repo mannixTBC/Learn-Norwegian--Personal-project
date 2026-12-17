@@ -26,7 +26,7 @@ export function featureFor(session, definition) {
 }
 
 // Mount before the backend's broad JSON parser. No caller-supplied owner or evaluation.
-export function createConversationRouter({express, enabled = false, requireAuth, serviceForRequest, catalog,forgetMemory,issueLiveToken,canSaveLiveTranscript,access,meterVoice,refundQuota,readEarly}) {
+export function createConversationRouter({express, enabled = false, requireAuth, serviceForRequest, catalog,forgetMemory,issueLiveToken,canSaveLiveTranscript,access,meterVoice,refundQuota,readEarly,openSpeech}) {
   check(typeof requireAuth === 'function' && typeof serviceForRequest === 'function', 'INVALID_ROUTER_CONFIG');
   const router = express.Router();
   router.use((req,res,next) => {req.v2ReceivedAt=Date.now();next();});
@@ -212,7 +212,9 @@ export function createConversationRouter({express, enabled = false, requireAuth,
       };
       const sse=req.get('Accept')==='text/event-stream';
       const stream=type==='turn' && req.get('X-NordLingo-Turn-Stream')==='1' && (sse||req.get('Accept')==='application/x-ndjson')
-        ?createTurnStream(res,undefined,sse,req.v2ReceivedAt,stages=>console.info(JSON.stringify({event:'v2_turn_timing',...stages}))):undefined;
+        ?createTurnStream(res,undefined,sse,req.v2ReceivedAt,stages=>console.info(JSON.stringify({event:'v2_turn_timing',...stages})),
+          // Only a client that says it plays WAV gets speech begun ahead of the sentence.
+          req.get('X-NordLingo-Turn-Audio')==='wav'?openSpeech:undefined):undefined;
       stream?.mark('auth');
       let saved=false;
       try {

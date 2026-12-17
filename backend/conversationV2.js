@@ -27,6 +27,7 @@ function mount(app,express,dependencies={}){
  // concurrency lease immediately; live audio usage is not text-token usage.
  const liveQuota=createLiveQuota(consumeChatQuota,recordChatUsage);
  mountConversationV2(app,{enabled:true,express,requireAuth:auth,client,catalog:pilotScenarios,verifiedOwner:dependencies.authenticate?dependencies.verifiedOwner:verifiedOwner,
+  openSpeech:process.env.CONVERSATION_V2_SPEECH_AHEAD==='true'?require('./lessonSpeech').openLessonSpeech:undefined,
   meterVoice:async (req,id,action,trial=false)=>{
    const {data,error}=await client.rpc('nl_meter_voice',{p_owner:req.userId,p_action:action,p_session:id,p_trial:trial});
    if(error||!data)throw new Error('LIVE_USAGE_UNAVAILABLE');

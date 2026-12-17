@@ -282,3 +282,70 @@ test('the reply appears while it is written, never past its first question and n
  assert.equal(texts.at(-1),'Jeg lærer norsk. Det er gøy. Hva med deg?');
  assert.equal(frames.filter(f=>f.audio).map(f=>f.text).join(' '),texts.at(-1));
 });
+
+test('the first sentence is spoken while it is written, and the usual voice takes over whenever that cannot be used',async()=>{
+ const {createTurnStream}=await import('./conversation-v2/turnStream.mjs');
+ const run=async({written,first,fail=false})=>{
+  const {res,frames}=destination(),pushed=[],rendered=[];let finished,cancelled=0;
+  const open=()=>({push:text=>pushed.push(text),cancel:()=>{cancelled++;},
+   finish:async rest=>{finished=rest;if(fail)throw Error('voice');return Buffer.from('wav');}});
+  const stream=createTurnStream(res,async({text})=>{rendered.push(text);return {audio:Buffer.from('mp3')};},false,Date.now(),()=>{},open);
+  for(const part of written)stream.anticipate('nb',part);
+  stream.start('nb',first);stream.finishSpeech('nb',first);await stream.result({done:true});
+  return {pushed,finished,cancelled,rendered,audio:frames.filter(f=>f.type==='audio')};
+ };
+ // Whole words only, in groups, and never past the end of the sentence.
+ const ahead=await run({written:['Om','Om kvelden li','Om kvelden liker jeg','Om kvelden liker jeg å lese en b','Om kvelden liker jeg å lese en bok. Je'],first:'Om kvelden liker jeg å lese en bok.'});
+ assert.deepEqual(ahead.pushed,['Om kvelden liker ','jeg å lese en ']);
+ assert.equal(ahead.finished,'bok.');
+ assert.deepEqual(ahead.rendered,[]);
+ assert.deepEqual(ahead.audio.map(f=>[f.text,f.format,f.audio]),[['Om kvelden liker jeg å lese en bok.','wav',Buffer.from('wav').toString('base64')]]);
+ // The sentence was complete in the text already handed over: nothing is left to add.
+ const whole=await run({written:['Det er veldig fint. Hva '],first:'Det er veldig fint.'});
+ assert.deepEqual([whole.pushed,whole.finished,whole.rendered],[['Det er veldig fint. '],'',[]]);
+ // A different sentence than the one begun: that speech is dropped, not played.
+ const other=await run({written:['Om kvelden liker jeg '],first:'Jeg leser en bok.'});
+ assert.equal(other.cancelled,1);assert.deepEqual(other.rendered,['Jeg leser en bok.']);
+ assert.deepEqual(other.audio.map(f=>[f.text,f.format]),[['Jeg leser en bok.',undefined]]);
+ // The early voice fails: the sentence is still heard.
+ const failed=await run({written:['Om kvelden liker jeg '],first:'Om kvelden liker jeg å lese.',fail:true});
+ assert.deepEqual(failed.rendered,['Om kvelden liker jeg å lese.']);assert.equal(failed.audio.length,1);
+ // A short sentence is never begun ahead.
+ const short=await run({written:['Ja, det '],first:'Ja, det er bra.'});
+ assert.deepEqual([short.pushed,short.rendered],[[],['Ja, det er bra.']]);
+});
+
+test('speech begun ahead sends the text in order on one context and returns a playable file',async()=>{
+ const {EventEmitter}=require('node:events');
+ const {openLessonSpeech}=require('./lessonSpeech');
+ const saved={key:process.env.CARTESIA_API_KEY,voice:process.env.CARTESIA_FEMALE_VOICE_ID};
+ process.env.CARTESIA_API_KEY='test-key';process.env.CARTESIA_FEMALE_VOICE_ID='voice-1';
+ try{
+  const sockets=[];
+  class Socket extends EventEmitter{constructor(url,options){super();this.url=url;this.options=options;this.sent=[];sockets.push(this);}
+   send(data){this.sent.push(JSON.parse(data));}close(){this.closed=true;this.emit('close');}}
+  const speech=openLessonSpeech({voice:'nora',locale:'no-NO',Socket});
+  speech.push('Om kvelden ');
+  const [socket]=sockets;assert.equal(socket.sent.length,0);
+  assert.equal(socket.options.headers['X-API-Key'],'test-key');assert.ok(!socket.url.includes('test-key'));
+  socket.emit('open');speech.push('liker jeg ');const audio=speech.finish('å lese.');
+  assert.deepEqual(socket.sent.map(m=>[m.transcript,m.continue]),[['Om kvelden ',true],['liker jeg ',true],['å lese.',false]]);
+  assert.equal(new Set(socket.sent.map(m=>m.context_id)).size,1);
+  assert.deepEqual(socket.sent[0].output_format,{container:'raw',encoding:'pcm_s16le',sample_rate:24000});
+  const samples=Buffer.alloc(480,1);
+  socket.emit('message',Buffer.from(JSON.stringify({type:'chunk',data:samples.subarray(0,200).toString('base64')})));
+  socket.emit('message',Buffer.from(JSON.stringify({type:'chunk',data:samples.subarray(200).toString('base64')})));
+  socket.emit('message',Buffer.from(JSON.stringify({type:'done',done:true})));
+  const file=await audio;
+  assert.equal(file.toString('ascii',0,4),'RIFF');assert.equal(file.readUInt32LE(40),480);assert.equal(file.readUInt32LE(24),24000);assert.equal(file.length,524);
+  assert.equal(socket.closed,true);
+  // A provider error rejects without the provider's text, and closes the connection.
+  const broken=openLessonSpeech({voice:'nora',Socket}),second=sockets[1];
+  second.emit('open');const lost=broken.finish('Hei.');
+  second.emit('message',Buffer.from(JSON.stringify({type:'error',message:'secret detail'})));
+  await assert.rejects(lost,error=>!/secret/.test(error.message));assert.equal(second.closed,true);
+  delete process.env.CARTESIA_API_KEY;assert.equal(openLessonSpeech({voice:'nora',Socket}),null);
+ }finally{
+  for(const [name,value] of [['CARTESIA_API_KEY',saved.key],['CARTESIA_FEMALE_VOICE_ID',saved.voice]])if(value===undefined)delete process.env[name];else process.env[name]=value;
+ }
+});
