@@ -349,3 +349,42 @@ test('speech begun ahead sends the text in order on one context and returns a pl
   for(const [name,value] of [['CARTESIA_API_KEY',saved.key],['CARTESIA_FEMALE_VOICE_ID',saved.voice]])if(value===undefined)delete process.env[name];else process.env[name]=value;
  }
 });
+
+test('a split turn asks for the reply alone, reviews the message beside it and saves both',async()=>{
+ const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
+ for(const mode of ['both','review fails','off']){
+  const {res,frames}=destination(),stream=createTurnStream(res,audio);
+  const calls=[];let free;const wait=new Promise(ok=>{free=ok;});
+  const h=harness(scenario,function(request){
+   const name=request.response_format.json_schema.name;calls.push({name,request});
+   if(name==='conversation_v2_notes'){
+    if(mode==='review fails')return Promise.reject(Error('provider'));
+    return Promise.resolve(answer({coach:null,languageNotes:[{messageId:request.messages[1].content.match(/user:[0-9a-f-]+/)[0],quote:'Hva slags språk',suggestion:'Hvilket språk',explanation:'Explicație.'}],remember:[],levelNote:''}));
+   }
+   return (async function*(){
+    yield {choices:[{delta:{content:'{"reply":"Jeg lærer norsk. Det er gøy.'}}]};
+    await wait;
+    yield {choices:[{delta:{content:mode==='off'?' Og du?","coach":null,"languageNotes":[],"remember":[],"levelNote":""}':' Og du?"}'},finish_reason:'stop'}]};
+   })();
+  },mode==='off'?{}:{splitReply:true});
+  await h.start();const pending=h.send(stream);
+  await tick();await tick();
+  const names=calls.map(c=>c.name);
+  if(mode==='off')assert.deepEqual(names,['conversation_v2_free']);
+  else{
+   // Both calls are under way before the reply has ended.
+   assert.deepEqual([...names].sort(),['conversation_v2_notes','conversation_v2_reply']);
+   const reply=calls.find(c=>c.name==='conversation_v2_reply').request,notes=calls.find(c=>c.name==='conversation_v2_notes').request;
+   assert.ok(reply.stream&&!notes.stream);
+   assert.ok(!/languageNotes|levelNote|remember copy/.test(reply.messages[0].content));
+   assert.ok(/languageNotes/.test(notes.messages[0].content)&&/Write no reply/.test(notes.messages[0].content));
+   assert.equal(reply.messages[1].content,notes.messages[1].content);
+  }
+  assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),['Jeg lærer norsk.']);
+  free();const saved=await pending;await stream.result(saved);
+  assert.equal(saved.messages.at(-1).text,'Jeg lærer norsk. Det er gøy. Og du?');
+  assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),['Jeg lærer norsk.','Det er gøy. Og du?']);
+  const count=JSON.stringify(saved).split('Hvilket språk').length-1;
+  assert.equal(count>0,mode==='both',mode);
+ }
+});
