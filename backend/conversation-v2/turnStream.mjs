@@ -16,6 +16,18 @@ function writtenReply(raw){
   if(!match)return;
   try{return JSON.parse('"'+match[1]+'"').trimStart();}catch{return;}
 }
+// A reply written as a short lead and its continuation: the finished lead, and
+// what follows it shaped as an object that begins with the reply field.
+function afterLead(raw){
+  const match=/^\s*\{\s*"lead"\s*:\s*("(?:[^"\\]|\\.)*")\s*,?/u.exec(raw);
+  if(!match)return;
+  try{return {lead:JSON.parse(match[1]).trim(),rest:'{'+raw.slice(match[0].length)};}catch{return;}
+}
+function writtenLead(raw){
+  const match=/^\s*\{\s*"lead"\s*:\s*"((?:[^"\\]|\\.)*)/u.exec(raw);
+  if(!match)return;
+  try{return JSON.parse('"'+match[1]+'"').trimStart();}catch{return;}
+}
 // Whole sentences only: the next word proves that a sentence has ended, and a
 // number such as "1." or "kl. 5" is never split.
 function wholeSentences(text){
@@ -32,11 +44,19 @@ function wholeSentences(text){
 // onText, when given, receives the reply as far as it has been written.
 export async function streamedCompletion(stream,key,onFirst,onNext,onText){
   let content='',finish_reason,refusal=false,usage,sent=false,spoken=0,closed=false;
+  const led=key==='lead';let head='';
   function next(){
-    if(!onNext||closed||key!=='reply'||refusal||content.length>12000)return;
-    const whole=firstField(content,key);
-    const text=whole===undefined?writtenReply(content):whole;
+    if(!onNext||closed||(key!=='reply'&&!led)||refusal||content.length>12000)return;
+    const source=led?afterLead(content)?.rest:content;
+    if(source===undefined)return;
+    const whole=firstField(source,'reply');
+    const text=whole===undefined?writtenReply(source):whole;
     if(text===undefined||text.length>1800)return;
+    // A continuation that begins by repeating the lead does not say it twice.
+    if(led&&!spoken&&head){
+      if(text.startsWith(head))spoken=head.length;
+      else if(whole===undefined&&head.startsWith(text))return;
+    }
     if(whole!==undefined)closed=true;
     const rest=text.slice(spoken);
     const end=closed?rest.length:wholeSentences(rest);
@@ -55,9 +75,16 @@ export async function streamedCompletion(stream,key,onFirst,onNext,onText){
       const written=writtenReply(content);
       if(written)onText(written);
     }
+    if(led&&onText&&!refusal&&content.length<=12000){
+      // On screen: the lead while it is written, then the lead and its continuation.
+      const split=afterLead(content);
+      const more=split&&writtenReply(split.rest);
+      const written=split?(more&&more.startsWith(split.lead)?more:[split.lead,more].filter(Boolean).join(' ')):writtenLead(content);
+      if(written)onText(written);
+    }
     if(!sent&&!refusal&&content.length<=3000){
       const field=firstField(content,key);
-      if(field!==undefined){sent=true;closed=true;onFirst(field);}
+      if(field!==undefined){sent=true;closed=!led;head=led?field:'';onFirst(field);}
       else if(key==='reply'){
         // The next word proves that the first sentence is complete. Do not
         // split a number or a JSON escape. The full reply is checked later.

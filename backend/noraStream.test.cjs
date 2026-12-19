@@ -388,3 +388,34 @@ test('a split turn asks for the reply alone, reviews the message beside it and s
   assert.equal(count>0,mode==='both',mode);
  }
 });
+
+test('a lead written first is spoken the moment it closes, and is saved with its continuation as one reply',async()=>{
+ const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
+ const rest='"coach":null,"languageNotes":[],"remember":[],"levelNote":""}';
+ for(const [mode,parts,spoken,saved] of [
+  ['plain',['{"lead":"Jeg lærer',' norsk."',',"reply":"Det er gøy. Hva',' med deg?",'+rest],['Jeg lærer norsk.','Det er gøy.','Hva med deg?'],'Jeg lærer norsk. Det er gøy. Hva med deg?'],
+  ['repeated',['{"lead":"Så fint!",','"reply":"Så fint! Hva liker du?",'+rest],['Så fint!','Hva liker du?'],'Så fint! Hva liker du?'],
+  ['empty',['{"lead":"Det høres bra ut.",','"reply":"",'+rest],['Det høres bra ut.'],'Det høres bra ut.'],
+ ]){
+  const {res,frames}=destination(),stream=createTurnStream(res,audio);
+  let free,request;const wait=new Promise(ok=>{free=ok;});
+  const h=harness(scenario,async function*(r){
+   request=r;
+   yield {choices:[{delta:{content:parts[0]}}]};
+   if(mode==='plain'){yield {choices:[{delta:{content:parts[1]}}]};await wait;}
+   for(const part of parts.slice(mode==='plain'?2:1,-1))yield {choices:[{delta:{content:part}}]};
+   yield {choices:[{delta:{content:parts.at(-1)},finish_reason:'stop'}]};
+  },{leadField:true});
+  await h.start();const pending=h.send(stream);
+  await tick();await tick();
+  assert.equal(request.response_format.json_schema.name,'conversation_v2_free_lead');
+  assert.deepEqual(Object.keys(request.response_format.json_schema.schema.properties).slice(0,2),['lead','reply']);
+  assert.ok(/Write lead FIRST/.test(request.messages[0].content));
+  // Spoken although no word of the continuation has been written yet.
+  if(mode==='plain')assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),['Jeg lærer norsk.']);
+  free();const result=await pending;await stream.result(result);
+  assert.equal(result.messages.at(-1).text,saved,mode);
+  assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),spoken,mode);
+  assert.equal(frames.filter(f=>f.type==='text').at(-1).text,result.messages.at(-1).text,mode);
+ }
+});
