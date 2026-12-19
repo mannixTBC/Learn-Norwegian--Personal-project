@@ -6,6 +6,48 @@ const audioCache = new Map();
 const MAX_CACHE_BYTES = 20 * 1024 * 1024;
 let cacheBytes = 0;
 const fail = (message, status) => Object.assign(new Error(message), {status});
+const whole = (value, fallback) => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : fallback);
+
+// The provider's files begin with a stretch of silence. Whole MP3 frames are
+// removed from the start, never part of one; a header frame that only describes
+// the file is kept. Anything unexpected returns the audio untouched.
+function withoutLead(audio, milliseconds) {
+  if (!(milliseconds > 0) || audio.length < 64) return audio;
+  let at = 0;
+  if (audio.toString('latin1', 0, 3) === 'ID3')
+    at = 10 + ((audio[6] & 127) << 21 | (audio[7] & 127) << 14 | (audio[8] & 127) << 7 | (audio[9] & 127));
+  const rates = [44100, 48000, 32000];
+  const kbps = {1: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], 2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]};
+  function frame(offset) {
+    if (offset + 4 > audio.length || audio[offset] !== 0xff || (audio[offset + 1] & 0xe0) !== 0xe0) return null;
+    const version = (audio[offset + 1] >> 3) & 3, layer = (audio[offset + 1] >> 1) & 3;
+    const bitrate = audio[offset + 2] >> 4, rate = (audio[offset + 2] >> 2) & 3, padding = (audio[offset + 2] >> 1) & 1;
+    if (version === 1 || layer !== 1 || bitrate === 0 || bitrate === 15 || rate === 3) return null;
+    const first = version === 3, hz = rates[rate] / (first ? 1 : version === 2 ? 2 : 4);
+    const size = Math.floor((first ? 144 : 72) * kbps[first ? 1 : 2][bitrate] * 1000 / hz) + padding;
+    return size > 4 && offset + size <= audio.length ? {size, seconds: (first ? 1152 : 576) / hz} : null;
+  }
+  const head = frame(at);
+  if (!head) return audio;
+  const text = audio.toString('latin1', at, at + Math.min(head.size, 64));
+  const start = text.includes('Xing') || text.includes('Info') ? at + head.size : at;
+  let cut = start, removed = 0;
+  while (true) {
+    const next = frame(cut);
+    if (!next) return audio;
+    if ((removed + next.seconds) * 1000 > milliseconds) break;
+    removed += next.seconds; cut += next.size;
+  }
+  // What is left must still begin with a frame.
+  return cut > start && frame(cut) ? Buffer.concat([audio.subarray(0, start), audio.subarray(cut)]) : audio;
+}
+
+// Opens the connection to the voice provider while a reply is still being written,
+// so the first sentence does not wait for it. Sends no text and costs no speech.
+function warmLessonSpeech() {
+  if (!process.env.CARTESIA_API_KEY || process.env.CARTESIA_WARM === 'false') return;
+  fetch('https://api.cartesia.ai/', {method: 'HEAD', signal: AbortSignal.timeout(3000)}).then(response => response.body?.cancel(), () => {});
+}
 
 async function lessonSpeech({text, voice = 'male', slow = false, locale = 'no-NO', voiceId: selectedVoiceId, stream = false, signal}) {
   if (typeof text !== 'string' || !text.trim()) throw fail('Lipsește textul pentru pronunție.', 400);
@@ -20,7 +62,10 @@ async function lessonSpeech({text, voice = 'male', slow = false, locale = 'no-NO
   const version = process.env.CARTESIA_API_VERSION || '2026-08-14';
   const speed = slow ? 0.75 : (role === 'male' ? 0.94 : 0.85);
   const transcript = text.trim();
-  const cacheKey = JSON.stringify([voiceId, model, version, locale, speed, transcript]);
+  // Smaller files reach the phone sooner. Unset, the format is as before.
+  const bitRate = whole(process.env.CARTESIA_LESSON_BIT_RATE, 128000), sampleRate = whole(process.env.CARTESIA_LESSON_SAMPLE_RATE, 44100);
+  const lead = stream ? 0 : whole(process.env.CARTESIA_TRIM_LEAD_MS, 0);
+  const cacheKey = JSON.stringify([voiceId, model, version, locale, speed, transcript, bitRate, sampleRate, lead]);
   let audio = audioCache.get(cacheKey);
   const cached = Boolean(audio);
   if (!audio) {
@@ -30,7 +75,7 @@ async function lessonSpeech({text, voice = 'male', slow = false, locale = 'no-NO
       headers: {Authorization: `Bearer ${key}`, 'Cartesia-Version': version,
         'Content-Type': 'application/json', Accept: 'audio/mpeg'},
       body: JSON.stringify({model_id: model, transcript, voice: voiceId, locale,
-        output_format: {container: 'mp3', sample_rate: 44100, bit_rate: 128000},
+        output_format: {container: 'mp3', sample_rate: sampleRate, bit_rate: bitRate},
         generation_config: {speed}}),
     });
     // Never expose provider responses, credentials or submitted lesson text in errors.
@@ -54,6 +99,7 @@ async function lessonSpeech({text, voice = 'male', slow = false, locale = 'no-NO
     }
     audio = Buffer.from(await response.arrayBuffer());
     if (!audio.length) throw fail('Cartesia a returnat un fragment audio gol.', 502);
+    audio = withoutLead(audio, lead);
     remember(audio);
   }
   function remember(audio) {
@@ -148,4 +194,4 @@ function openLessonSpeech({voice = 'male', locale = 'no-NO', voiceId: selectedVo
   };
 }
 
-module.exports = {lessonSpeech, openLessonSpeech};
+module.exports = {lessonSpeech, openLessonSpeech, warmLessonSpeech, withoutLead};

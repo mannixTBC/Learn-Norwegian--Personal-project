@@ -216,7 +216,7 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
       let response;const started=clock();let success=false;
       try {
         const raw=await client.chat.completions.create({...model,messages,response_format,max_completion_tokens,store:false,
-          ...(preview?{stream:true,stream_options:{include_usage:true}}:{})},
+          ...(preview?{stream:true,stream_options:{include_usage:true},...(settings.streamTier?{service_tier:settings.streamTier}:{})}:{})},
           {signal,timeout:Math.min(timeoutMs,deadline-clock()),maxRetries:0});
         if(preview)stream?.mark?.('model');
         response=preview?await streamedCompletion(raw,preview.key,preview.onFirst,preview.onNext,preview.onText&&(written=>preview.onText(started,raw,written))):raw;
@@ -226,7 +226,7 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
       } finally {
         // No transcript, credentials or user identity in operational measurements.
         try{onTiming({stage:response_format.json_schema.name,turn:session.turnCount+1,
-          promptTokens:response?.usage?.prompt_tokens,cachedTokens:response?.usage?.prompt_tokens_details?.cached_tokens,completionTokens:response?.usage?.completion_tokens,durationMs:Math.max(0,clock()-started),success});}catch{}
+          promptTokens:response?.usage?.prompt_tokens,cachedTokens:response?.usage?.prompt_tokens_details?.cached_tokens,completionTokens:response?.usage?.completion_tokens,durationMs:Math.max(0,clock()-started),success,...(response?.service_tier?{tier:response.service_tier}:{})});}catch{}
       }
       if(response?.usage)onUsage(response.usage);
       check(!signal?.aborted && clock()<deadline,'EVALUATION_TIMEOUT');

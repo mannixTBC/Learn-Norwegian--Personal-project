@@ -1,4 +1,4 @@
-import {lessonSpeech} from '../lessonSpeech.js';
+import {lessonSpeech,warmLessonSpeech} from '../lessonSpeech.js';
 import {lessonVoiceSelection} from '../lessonVoiceSelection.js';
 import {ConversationError} from './contract.mjs';
 
@@ -116,6 +116,7 @@ export function createTurnStream(res,render=lessonSpeech,sse=false,since=Date.no
   const frame=event=>sse?'data: '+JSON.stringify(event)+'\n\n':JSON.stringify(event)+'\n';
   let prefix='',shown='',language,broken=false,chain=Promise.resolve(),closed=false;
   const controller=new AbortController();
+  if(sse&&render===lessonSpeech)warmLessonSpeech();
   // A reply of many sentences must not open more requests at once than the
   // speech provider accepts for one account.
   let active=0;const waiting=[];
