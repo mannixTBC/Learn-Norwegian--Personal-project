@@ -34,6 +34,8 @@ async function lessonSpeech({text, voice = 'male', slow = false, locale = 'no-NO
         generation_config: {speed}}),
     });
     // Never expose provider responses, credentials or submitted lesson text in errors.
+    // The status alone: no provider text, credentials or lesson text.
+    if (!response.ok) console.warn(JSON.stringify({event:'lesson_speech_refused',status:response.status,characters:transcript.length}));
     if (!response.ok) throw fail('Cartesia nu a putut genera replica. Încearcă din nou.', 502);
     if (stream) {
       async function* chunks() {
