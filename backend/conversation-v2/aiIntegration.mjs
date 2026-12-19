@@ -54,7 +54,11 @@ export function createAiEvaluatorForRequest({enabled=false,getClient,getSettings
     // The model starts while the quota is reserved. Nothing reaches the learner
     // before the quota is granted, and a refused turn stops its model call.
     const stop=new AbortController();
-    const quota=Promise.resolve().then(()=>consumeQuota(req));
+    // A turn begun before its reservation spends no quota until it is admitted.
+    const admitted=Promise.resolve(input.admitted);
+    admitted.catch(()=>{});
+    const quota=admitted.then(()=>consumeQuota(req));
+    quota.catch(()=>{});
     const granted=quota.then(()=>{input.stream?.mark?.('quota');});
     granted.catch(()=>{});
     const held=input.stream&&{...input.stream,
@@ -73,6 +77,9 @@ export function createAiEvaluatorForRequest({enabled=false,getClient,getSettings
       work=ahead.work;
     }else work=Promise.resolve().then(()=>evaluate({...input,...(held?{stream:held}:{}),signal}));
     work.catch(()=>{});
+    // Not admitted: the model call stops, with no quota spent and none to refund.
+    try {await admitted;}
+    catch(error) {stop.abort();await work.catch(()=>{});throw error;}
     try {await quota;}
     catch(error) {
       stop.abort();await work.catch(()=>{});

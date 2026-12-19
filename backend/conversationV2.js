@@ -33,7 +33,7 @@ function mount(app,express,dependencies={}){
  // A live call consumes one durable quota unit. Release the text quota's local
  // concurrency lease immediately; live audio usage is not text-token usage.
  const liveQuota=createLiveQuota(consumeChatQuota,recordChatUsage);
- mountConversationV2(app,{enabled:true,express,requireAuth:auth,client,linked:link.sessions,catalog:pilotScenarios,verifiedOwner:dependencies.authenticate?dependencies.verifiedOwner:verifiedOwner,
+ mountConversationV2(app,{enabled:true,earlyEvaluation:process.env.CONVERSATION_V2_EARLY_MODEL==='true',express,requireAuth:auth,client,linked:link.sessions,catalog:pilotScenarios,verifiedOwner:dependencies.authenticate?dependencies.verifiedOwner:verifiedOwner,
   openSpeech:process.env.CONVERSATION_V2_SPEECH_AHEAD==='true'?require('./lessonSpeech').openLessonSpeech:undefined,
   meterVoice:async (req,id,action,trial=false)=>{
    const {data,error}=await client.rpc('nl_meter_voice',{p_owner:req.userId,p_action:action,p_session:id,p_trial:trial});

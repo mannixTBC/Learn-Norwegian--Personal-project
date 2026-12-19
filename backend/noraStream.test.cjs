@@ -419,3 +419,53 @@ test('a lead written first is spoken the moment it closes, and is saved with its
   assert.equal(frames.filter(f=>f.type==='text').at(-1).text,result.messages.at(-1).text,mode);
  }
 });
+test('a turn begun before its reservation shows and spends nothing until admitted, and is dropped when refused, changed or already saved',async()=>{
+ const {createAiEvaluatorForRequest}=require('./conversation-v2/aiIntegration.mjs');
+ const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
+ for(const mode of ['admitted','busy','changed','replay','off']){
+  const {res,frames}=destination(),stream=createTurnStream(res,audio,false,Date.now()-5);
+  const order=[];let admit,aborted=0,calls=0;
+  const ownerId=randomUUID(),id=randomUUID(),memory=createMemoryRepository();
+  const repository={...memory,commitReleasesLease:true,
+   reserve:()=>new Promise((ok,no)=>{admit=async()=>{
+    order.push('reserved');const snapshot=await memory.read(id);
+    if(mode==='busy')return no(Object.assign(new Error('SESSION_BUSY'),{code:'SESSION_BUSY'}));
+    if(mode==='changed')snapshot.memory={notes:[],level:'A1',levelUpdatedAt:1};
+    ok(mode==='replay'?{replay:true,snapshot}:{token:'t',snapshot});};
+    if(mode==='off')admit();}),
+   commit:(session,owner,revision,next)=>memory.compareAndSwap(session,revision,next),release:async()=>{}};
+  const svc=createConversationService({enabled:true,catalog:[scenario],repository,earlyEvaluation:mode!=='off',
+   evaluate:createAiEvaluatorForRequest({enabled:true,getSettings:()=>({model:'offline'}),recordUsage:async()=>({recorded:true}),
+    consumeQuota:async()=>{order.push('quota');},
+    getClient:()=>({chat:{completions:{create:async function*(request,options){
+     order.push('model');const first=++calls===1;
+     yield {choices:[{delta:{content:'{"reply":"Jeg lærer norsk. Hva'}}]};
+     await tick();await tick();
+     if(first&&mode!=='off'){order.push('shown:'+frames.length);admit();await tick();await tick();await tick();}
+     if(options.signal.aborted){aborted++;throw new Error('aborted');}
+     yield {choices:[{delta:{content:' med deg?","coach":null,"languageNotes":[],"remember":[],"levelNote":""}'},finish_reason:'stop'}]};
+    }}}})})({userId:ownerId})});
+  await svc.start({ownerId,sessionId:id,mode:'free',supportLanguage:'ro',scenarioId:scenario.id,scenarioVersion:scenario.version,variantId:scenario.variants[0].id});
+  const command={type:'turn',source:'voice',commandId:randomUUID(),expectedRevision:0,text:'Jeg heter Liv. Hva slags språk lærer du?'};
+  const sent=svc.dispatch(id,ownerId,command,undefined,stream);
+  if(mode==='busy'){
+   await assert.rejects(sent,{code:'SESSION_BUSY'});
+   assert.deepEqual(order,['model','shown:0','reserved']);assert.equal(aborted,1);assert.equal(frames.length,0);
+  }else if(mode==='replay'){
+   await sent;
+   assert.deepEqual(order,['model','shown:0','reserved']);assert.equal(aborted,1);assert.equal(frames.length,0);
+  }else if(mode==='changed'){
+   const view=await sent;
+   // Stopped, then evaluated again on the session the reservation returned.
+   assert.deepEqual(order,['model','shown:0','reserved','quota','model']);assert.equal(aborted,1);
+   await stream.result(view);assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),['Jeg lærer norsk.','Hva med deg?']);
+  }else if(mode==='admitted'){
+   const view=await sent;
+   assert.deepEqual(order,['model','shown:0','reserved','quota']);assert.equal(aborted,0);assert.equal(calls,1);
+   await stream.result(view);assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),['Jeg lærer norsk.','Hva med deg?']);
+  }else{
+   await sent;
+   assert.deepEqual(order,['reserved','quota','model']);
+  }
+ }
+});

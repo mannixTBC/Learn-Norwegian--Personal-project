@@ -11,7 +11,7 @@ import {validateCommand} from './engine.mjs';
 
 // Explicit opt-in composition; no env loading, credentials, imports from V1 or network on import.
 // evaluateForRequest must wrap model calls with existing quota/usage accounting.
-export function mountConversationV2(app,{enabled=false,express,requireAuth,client,catalog,evaluateForRequest,ai,live,canSaveLiveTranscript,access,meterVoice,verifiedOwner,openSpeech,linked}) {
+export function mountConversationV2(app,{enabled=false,express,requireAuth,client,catalog,evaluateForRequest,ai,live,canSaveLiveTranscript,access,meterVoice,verifiedOwner,openSpeech,linked,earlyEvaluation}) {
   if (!enabled) return false;
   check(Array.isArray(catalog) && catalog.length > 0,'INVALID_CATALOG');
   catalog=[...catalog,...[...freeConversations,...previousPracticalConversations,...practicalConversations,...levelCheckConversations].filter(f=>!catalog.some(s=>s.id===f.id&&s.version===f.version))];
@@ -39,7 +39,7 @@ export function mountConversationV2(app,{enabled=false,express,requireAuth,clien
     if(!linked)return base;
     // A conversation link remembers the session its last turn saved, so its next
     // turn starts without a read. The reservation still returns the stored
-    // session, and that one alone is evaluated and saved.
+    // session, and only an evaluation of that very session is used and saved.
     return {...base,
       read:async(id,owner)=>linked.get(req,id,owner,req.body?.expectedRevision)||base.read(id,owner),
       commit:async(id,owner,revision,next,token)=>{
@@ -68,6 +68,6 @@ export function mountConversationV2(app,{enabled=false,express,requireAuth,clien
       const {data,error}=await client.rpc('nl_forget_conversation_memory',{p_owner:owner});
       return !error && data===true;
     },
-    serviceForRequest:req => createConversationService({enabled:true,repository:withEarly(req),catalog,evaluate:evaluatorFactory?.(req)})}));
+    serviceForRequest:req => createConversationService({enabled:true,repository:withEarly(req),catalog,evaluate:evaluatorFactory?.(req),earlyEvaluation:earlyEvaluation===true})}));
   return true;
 }

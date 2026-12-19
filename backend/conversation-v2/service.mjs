@@ -14,7 +14,15 @@ export function createMemoryRepository() {
   };
 }
 
-export function createConversationService({enabled = false, repository, catalog, evaluate, clock = Date.now, evaluationTimeoutMs = 30000}) {
+// Equal JSON values, whatever the order of their keys (the database reorders them).
+const same = (a, b) => {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && same(a[key], b[key]));
+};
+
+export function createConversationService({enabled = false, repository, catalog, evaluate, clock = Date.now, evaluationTimeoutMs = 30000, earlyEvaluation = false}) {
   check(Number.isInteger(evaluationTimeoutMs) && evaluationTimeoutMs > 0 && evaluationTimeoutMs <= 30000, 'INVALID_TIMEOUT');
   const gate = () => check(enabled === true, 'V2_DISABLED');
   const definition = s => {
@@ -56,10 +64,40 @@ export function createConversationService({enabled = false, repository, catalog,
       check(!(scenario.levelCheck&&command.type==='help'&&command.kind!=='translation'),'HELP_UNAVAILABLE');
       check(!report || scenario.levelCheck === true, 'UNSUPPORTED_MODE');
       if (report) check(session.turnCount > 0, 'EMPTY_LEVEL_TEST');
-      let lease;
+      let lease, begun;
       if (repository.reserve) {
-        lease = await repository.reserve(id, ownerId, command);
-        stream?.mark?.('reserve');
+        // A streamed turn may begin its evaluation on the session just read while
+        // the reservation is still being made. It is told when the turn is admitted
+        // and shows nothing before that; it is kept only if the reservation returns
+        // that very session, and stopped if the turn is refused or was already saved.
+        if (earlyEvaluation && stream && command.type === 'turn' && !scenario.levelCheck
+          && session.mode !== 'live' && typeof evaluate === 'function') {
+          const reserving = Promise.resolve().then(() => repository.reserve(id, ownerId, command));
+          const read = session;
+          const admitted = reserving.then(found => {
+            stream.mark?.('reserve');
+            check(!found.replay && (!found.snapshot || same(found.snapshot, read)), 'EARLY_EVALUATION_UNUSED');
+          });
+          admitted.catch(() => {});
+          const hold = name => (...args) => {admitted.then(() => stream[name]?.(...args), () => {});};
+          const held = {...stream, preview: hold('preview'), anticipate: hold('anticipate'), start: hold('start'),
+            more: hold('more'), finishSpeech: hold('finishSpeech')};
+          const controller = new AbortController(); let timer;
+          const work = Promise.race([
+            Promise.resolve().then(() => evaluate({scenario: structuredClone(scenario), session: structuredClone(session),
+              command: structuredClone(command), signal: controller.signal, stream: held, admitted})),
+            new Promise((_, reject) => {timer = setTimeout(() => {controller.abort(); reject(new ConversationError('EVALUATION_TIMEOUT'));}, evaluationTimeoutMs);}),
+          ]).finally(() => clearTimeout(timer));
+          work.catch(() => {});
+          const stop = async () => {controller.abort(); await work.catch(() => {});};
+          try {lease = await reserving;}
+          catch (error) {await stop(); throw error;}
+          if (lease.replay || (lease.snapshot && !same(lease.snapshot, read))) {await stop(); stream.mark?.('redo');}
+          else begun = work;
+        } else {
+          lease = await repository.reserve(id, ownerId, command);
+          stream?.mark?.('reserve');
+        }
         if (lease.replay) return sessionView(lease.snapshot);
         // An explicit memory reset can land between read and reserve without
         // changing the transcript revision. Only use the reserved snapshot.
@@ -69,7 +107,8 @@ export function createConversationService({enabled = false, repository, catalog,
         let evaluation;
         // An example sentence is generated under the same lease and quota as a turn.
         const example = command.type === 'help' && command.kind === 'example';
-        if (command.type === 'turn' || example || report) {
+        if (begun) evaluation = await begun;
+        else if (command.type === 'turn' || example || report) {
           check(session.mode!=='live' && !(example && scenario.kind==='free'),'UNSUPPORTED_MODE');
           check(typeof evaluate === 'function', 'EVALUATOR_UNAVAILABLE');
           const controller = new AbortController(); let timer;
