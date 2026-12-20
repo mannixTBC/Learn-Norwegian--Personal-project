@@ -134,7 +134,34 @@ function wav(samples, rate) {
 // far, finish() takes the rest and resolves with the whole audio. Returns null
 // when the voices are not configured. Any failure rejects finish(); the caller
 // then renders the sentence the usual way.
-function openLessonSpeech({voice = 'male', locale = 'no-NO', voiceId: selectedVoiceId, signal, Socket = require('ws')}) {
+// A connection to the voice provider opened before there is a sentence for it, used
+// by the next speech opened here within a few seconds and closed if none comes.
+const spares = [];
+function prepareLessonSpeech() {
+  const key = process.env.CARTESIA_API_KEY;
+  if (!key || spares.length >= 2) return;
+  const version = process.env.CARTESIA_API_VERSION || '2026-08-14';
+  try {
+    const socket = new (require('ws'))('wss://api.cartesia.ai/tts/websocket?cartesia_version=' + encodeURIComponent(version),
+      {headers: {'X-API-Key': key, 'Cartesia-Version': version}});
+    const entry = {socket, timer: setTimeout(() => {const at = spares.indexOf(entry); if (at >= 0) spares.splice(at, 1); try {socket.close();} catch {}}, 15000)};
+    entry.timer.unref?.();
+    socket.on('error', () => {}); socket.on('close', () => {const at = spares.indexOf(entry); if (at >= 0) spares.splice(at, 1);});
+    spares.push(entry);
+  } catch {}
+}
+function spareSocket() {
+  for (;;) {
+    const entry = spares.shift();
+    if (!entry) return undefined;
+    clearTimeout(entry.timer);
+    if (entry.socket.readyState <= 1) return entry.socket;
+  }
+}
+
+// onChunk, when given, receives the raw audio (16-bit mono at openLessonSpeech.rate)
+// part by part as the provider sends it; finish() then resolves with its size only.
+function openLessonSpeech({voice = 'male', locale = 'no-NO', voiceId: selectedVoiceId, signal, Socket, onChunk}) {
   const key = process.env.CARTESIA_API_KEY;
   const role = voice === 'female' || voice === 'nora' ? voice : 'male';
   const voiceId = selectedVoiceId || (role !== 'male'
@@ -150,10 +177,10 @@ function openLessonSpeech({voice = 'male', locale = 'no-NO', voiceId: selectedVo
     generation_config: {speed: role === 'male' ? 0.94 : 0.85},
     // The caller sends whole words in groups. Start speaking them at once.
     max_buffer_delay_ms: Number.isInteger(wait) && wait >= 0 && wait <= 5000 ? wait : 0};
-  const socket = new Socket('wss://api.cartesia.ai/tts/websocket?cartesia_version=' + encodeURIComponent(version),
+  const socket = (!Socket && spareSocket()) || new (Socket || require('ws'))('wss://api.cartesia.ai/tts/websocket?cartesia_version=' + encodeURIComponent(version),
     {headers: {'X-API-Key': key, 'Cartesia-Version': version}});
   const parts = [], waiting = [];
-  let size = 0, open = false, settled = false, resolve, reject;
+  let size = 0, open = socket.readyState === 1, settled = false, resolve, reject;
   const audio = new Promise((ok, no) => {resolve = ok; reject = no;});
   audio.catch(() => {});
   const close = () => {try {socket.close();} catch {}};
@@ -172,11 +199,11 @@ function openLessonSpeech({voice = 'male', locale = 'no-NO', voiceId: selectedVo
       const chunk = Buffer.from(event.data, 'base64');
       size += chunk.length;
       if (size > 1700000) return failed();
-      parts.push(chunk);
+      if (onChunk) {try {onChunk(chunk);} catch {}} else parts.push(chunk);
     } else if (event.type === 'error') failed();
     else if (event.type === 'done') {
       if (!size) return failed();
-      settled = true; close(); resolve(wav(Buffer.concat(parts, size), rate));
+      settled = true; close(); resolve(onChunk ? {streamed: size} : wav(Buffer.concat(parts, size), rate));
     }
   });
   socket.on('error', failed);
@@ -194,4 +221,5 @@ function openLessonSpeech({voice = 'male', locale = 'no-NO', voiceId: selectedVo
   };
 }
 
-module.exports = {lessonSpeech, openLessonSpeech, warmLessonSpeech, withoutLead};
+openLessonSpeech.rate = 24000;
+module.exports = {lessonSpeech, openLessonSpeech, prepareLessonSpeech, warmLessonSpeech, withoutLead};

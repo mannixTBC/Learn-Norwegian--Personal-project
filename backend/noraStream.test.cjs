@@ -534,3 +534,50 @@ test('an opening written by a separate small call is spoken first when it is rea
  await h.start();await stream.result(await h.send(stream));
  assert.deepEqual(names,['conversation_v2_free_lead']);
 });
+test('a live turn sends each sentence in parts as the voice makes them, in order, and falls back when the voice gives nothing',async()=>{
+ const {res,frames}=destination();
+ const speeches=[];
+ const open=({onChunk})=>{
+  const speech={pushed:[],onChunk,push(text){this.pushed.push(text);},cancel(){this.cancelled=true;},
+   finish(text){this.text=this.pushed.join('')+text;return new Promise((ok,no)=>{this.ok=ok;this.no=no;});}};
+  speeches.push(speech);return speech;
+ };
+ open.rate=24000;
+ let prepared=0;
+ const stream=createTurnStream(res,audio,false,Date.now()-5,()=>{},open,true,()=>{prepared++;});
+ assert.equal(prepared,1);
+ // The first sentence is handed to the voice while it is still being written.
+ stream.anticipate('nb','Det høres veldig ');
+ assert.equal(speeches.length,1);assert.deepEqual(speeches[0].pushed,['Det høres veldig ']);
+ speeches[0].onChunk(Buffer.from('a1'));
+ await tick();
+ // Nothing is heard before the sentence itself is known.
+ assert.equal(frames.filter(f=>f.type==='pcm').length,0);
+ stream.start('nb','Det høres veldig fint ut.');
+ await tick();
+ assert.equal(speeches[0].text,'Det høres veldig fint ut.');
+ let pcm=frames.filter(f=>f.type==='pcm');
+ assert.equal(pcm.length,1);assert.equal(pcm[0].text,'Det høres veldig fint ut.');assert.equal(pcm[0].rate,24000);
+ assert.equal(Buffer.from(pcm[0].data,'base64').toString(),'a1');assert.ok(Number.isInteger(pcm[0].timing.voice));
+ // The second sentence's audio arrives early and waits for the first to end.
+ stream.more('nb','Hva liker du?');
+ assert.equal(speeches.length,2);assert.equal(speeches[1].text,'Hva liker du?');
+ speeches[1].onChunk(Buffer.from('b1'));speeches[0].onChunk(Buffer.from('a2'));
+ await tick();
+ assert.deepEqual(frames.filter(f=>f.type==='pcm').map(f=>Buffer.from(f.data,'base64').toString()),['a1','a2']);
+ speeches[0].ok({streamed:4});await tick();await tick();
+ speeches[1].onChunk(Buffer.from('b2'));speeches[1].ok({streamed:4});await tick();await tick();
+ // A third sentence the voice fails on before any sound is rendered the usual way.
+ stream.more('nb','Fortell mer.');
+ speeches[2].no(new Error('down'));
+ await stream.result({revision:1});
+ const order=frames.filter(f=>['pcm','pcm-end','audio'].includes(f.type)).map(f=>f.type==='pcm'?Buffer.from(f.data,'base64').toString():f.type+':'+f.text);
+ assert.deepEqual(order,['a1','a2','pcm-end:Det høres veldig fint ut.','b1','b2','pcm-end:Hva liker du?','audio:Fortell mer.']);
+ assert.equal(frames.filter(f=>f.type==='pcm'&&f.text).length,2);
+ assert.equal(frames.filter(f=>f.timing).length,1);
+ assert.equal(frames.at(-1).type,'result');
+ // Without the app asking for it, nothing changes: whole files as before.
+ const plain=destination(),old=createTurnStream(plain.res,audio,false,Date.now(),()=>{},open,false,()=>{throw new Error('unused');});
+ old.start('nb','Hei.');await old.result({revision:1});
+ assert.deepEqual(plain.frames.filter(f=>f.type==='pcm'),[]);assert.equal(plain.frames.filter(f=>f.audio).length,1);
+});

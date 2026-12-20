@@ -180,7 +180,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       prepare();
       const request = http.request({ host:'127.0.0.1', port, agent, method:'POST', path:'/api/conversations/v2/sessions/' + session + '/turns',
         headers:{ authorization:'Bearer ' + token, 'x-nordlingo-link':secret, 'content-type':'application/json', 'content-length':payload.length,
-          accept:'text/event-stream', 'x-nordlingo-turn-stream':'1', ...(audio === 'wav' ? { 'x-nordlingo-turn-audio':'wav' } : {}),
+          accept:'text/event-stream', 'x-nordlingo-turn-stream':'1', ...(audio === 'wav' || audio === 'pcm' ? { 'x-nordlingo-turn-audio':audio } : {}),
           ...(req.headers['x-nordlingo-client'] ? { 'x-nordlingo-client':req.headers['x-nordlingo-client'] } : {}) } });
       turns.set(id, request);
       const done = message => { if (turns.get(id) === request) { turns.delete(id); send(message); } };
