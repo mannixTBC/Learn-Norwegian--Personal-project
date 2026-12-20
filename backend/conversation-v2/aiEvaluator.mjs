@@ -225,7 +225,7 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
     const context=evaluationContext(input), deadline=clock()+25000;
     async function complete(messages,response_format,max_completion_tokens,timeoutMs=12000,preview,model=modelSettings) {
       check(!signal?.aborted && clock()<deadline,'EVALUATION_TIMEOUT');
-      let response;const started=clock();let success=false;
+      let response,failure;const started=clock();let success=false;
       try {
         const raw=await client.chat.completions.create({...model,messages,response_format,max_completion_tokens,store:false,
           ...(preview?{stream:true,stream_options:{include_usage:true},...(settings.streamTier?{service_tier:settings.streamTier}:{})}:{})},
@@ -234,11 +234,13 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
         response=preview?await streamedCompletion(raw,preview.key,preview.onFirst,preview.onNext,preview.onText&&((written,parts)=>preview.onText(started,raw,written,parts))):raw;
         success=true;
       } catch(error) {
+        // The provider's status code only: never its message, which may quote the request.
+        failure=Number.isInteger(error?.status)?error.status:undefined;
         throw new ConversationError(signal?.aborted || clock()>=deadline ? 'EVALUATION_TIMEOUT' : 'AI_PROVIDER_UNAVAILABLE');
       } finally {
         // No transcript, credentials or user identity in operational measurements.
         try{onTiming({stage:response_format.json_schema.name,turn:session.turnCount+1,
-          promptTokens:response?.usage?.prompt_tokens,cachedTokens:response?.usage?.prompt_tokens_details?.cached_tokens,completionTokens:response?.usage?.completion_tokens,durationMs:Math.max(0,clock()-started),success,...(response?.service_tier?{tier:response.service_tier}:{})});}catch{}
+          promptTokens:response?.usage?.prompt_tokens,cachedTokens:response?.usage?.prompt_tokens_details?.cached_tokens,completionTokens:response?.usage?.completion_tokens,durationMs:Math.max(0,clock()-started),success,...(failure?{status:failure}:{}),...(response?.service_tier?{tier:response.service_tier}:{})});}catch{}
       }
       if(response?.usage)onUsage(response.usage);
       check(!signal?.aborted && clock()<deadline,'EVALUATION_TIMEOUT');
