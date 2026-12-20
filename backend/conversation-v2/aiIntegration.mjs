@@ -1,5 +1,5 @@
 import {check, ConversationError} from './contract.mjs';
-import {createAiEvaluator} from './aiEvaluator.mjs';
+import {createAiEvaluator,warmFreeReply} from './aiEvaluator.mjs';
 
 const count = value => Number.isFinite(value) && value>=0 ? Math.floor(value) : 0;
 export function addUsage(total,usage) {
@@ -29,6 +29,8 @@ export function createAiEvaluatorForRequest({enabled=false,getClient,getSettings
   if(!enabled)return undefined;
   check([getClient,getSettings,consumeQuota,recordUsage].every(fn=>typeof fn==='function'),'INVALID_AI_CONFIG');
   const waiting=new Map();
+  // When the model was last asked for anything: a recent call needs no warming.
+  let asked=0;
   const drop=key=>{
     const entry=waiting.get(key);
     if(!entry)return;
@@ -47,7 +49,7 @@ export function createAiEvaluatorForRequest({enabled=false,getClient,getSettings
   };
   const factory = req => async input => {
     check(req?.userId && req.userId===input.session.ownerId,'SESSION_NOT_FOUND');
-    check(!input.signal?.aborted,'EVALUATION_TIMEOUT');
+    check(!input.signal?.aborted,'EVALUATION_TIMEOUT');asked=Date.now();
     let usage={prompt_tokens:0,completion_tokens:0,prompt_tokens_details:{cached_tokens:0}};
     // Resolve config before consuming a learner's quota.
     const evaluate=createAiEvaluator({client:getClient(),settings:getSettings(),onTiming,onUsage:part=>{usage=addUsage(usage,part);}});
@@ -122,5 +124,15 @@ export function createAiEvaluatorForRequest({enabled=false,getClient,getSettings
     waiting.set(key,entry);
   };
   factory.cancel=drop;
+  // Called when a learner opens a conversation. At most one request per quiet spell.
+  factory.warm=()=>{
+    let settings;
+    try{settings=getSettings();}catch{return false;}
+    if(!settings?.warmOnOpen||Date.now()-asked<240000)return false;
+    const since=asked=Date.now();
+    const done=success=>{try{onTiming({stage:'conversation_v2_warm',durationMs:Date.now()-since,success});}catch{}};
+    Promise.resolve().then(()=>warmFreeReply({client:getClient(),settings})).then(()=>done(true),()=>done(false));
+    return true;
+  };
   return factory;
 }

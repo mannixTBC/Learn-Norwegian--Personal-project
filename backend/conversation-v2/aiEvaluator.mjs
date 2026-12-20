@@ -173,6 +173,15 @@ const usableNotes = (notes,messages,messageId) => (Array.isArray(notes)?notes:[]
 
 // Client is the existing OpenAI SDK instance. No credentials, environment, V1
 // progress or provider defaults are read here. Call only after the durable lease.
+// One token of a free reply, asked with the reply's own model and format, so that the
+// first turn after a quiet spell does not wait for a cold connection or for the
+// provider to prepare the format. It carries no learner text.
+export async function warmFreeReply({client,settings}){
+  await client.chat.completions.create({model:settings.streamModel||settings.model,
+    messages:[{role:'system',content:'Reply in JSON.'},{role:'user',content:'Hei'}],
+    response_format:settings.leadField?freeLeadFormat:freeFormat,max_completion_tokens:1,store:false,
+    ...(settings.streamTier?{service_tier:settings.streamTier}:{})},{timeout:8000,maxRetries:0});
+}
 export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{},clock=Date.now}) {
   check(typeof client?.chat?.completions?.create==='function' && text(settings?.model,160),'INVALID_AI_CONFIG');
   const modelSettings={model:settings.model,...(settings.reasoning_effort?{reasoning_effort:settings.reasoning_effort}:{})};

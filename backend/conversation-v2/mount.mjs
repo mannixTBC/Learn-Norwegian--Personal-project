@@ -62,6 +62,7 @@ export function mountConversationV2(app,{enabled=false,express,requireAuth,clien
       return true;
     },
     cancel:key=>evaluatorFactory?.cancel?.(key),
+    warm:()=>evaluatorFactory?.warm?.(),
   });
   app.use('/api/conversations/v2',createConversationRouter({express,enabled:true,requireAuth,readEarly,openSpeech,catalog,canSaveLiveTranscript,access,meterVoice,refundQuota:ai?.refundQuota,issueLiveToken,
     forgetMemory:async owner=>{

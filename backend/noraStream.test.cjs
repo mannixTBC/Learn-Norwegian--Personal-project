@@ -469,3 +469,29 @@ test('a turn begun before its reservation shows and spends nothing until admitte
   }
  }
 });
+test('opening a conversation warms the reply model once per quiet spell, with no learner text, and only when switched on',async()=>{
+ const {createAiEvaluatorForRequest}=require('./conversation-v2/aiIntegration.mjs');
+ for(const on of [true,false]){
+  const requests=[],timings=[];
+  const factory=createAiEvaluatorForRequest({enabled:true,getSettings:()=>({model:'slow',streamModel:'quick',leadField:true,warmOnOpen:on}),
+   consumeQuota:async()=>{},recordUsage:async()=>({recorded:true}),onTiming:event=>timings.push(event),
+   getClient:()=>({chat:{completions:{create:async(request,options)=>{requests.push({request,options});return {choices:[]};}}}})});
+  assert.equal(factory.warm(),on);
+  assert.equal(factory.warm(),false);
+  await tick();await tick();
+  assert.equal(requests.length,on?1:0);
+  if(!on)continue;
+  const {request,options}=requests[0];
+  assert.equal(request.model,'quick');assert.equal(request.max_completion_tokens,1);assert.equal(request.store,false);
+  assert.equal(request.response_format.json_schema.name,'conversation_v2_free_lead');
+  assert.deepEqual(request.messages.map(m=>m.content),['Reply in JSON.','Hei']);
+  assert.equal(options.maxRetries,0);
+  assert.deepEqual(timings.map(t=>[t.stage,t.success]),[['conversation_v2_warm',true]]);
+ }
+ // A failing provider is reported and never thrown.
+ const timings=[];
+ const failing=createAiEvaluatorForRequest({enabled:true,getSettings:()=>({model:'m',warmOnOpen:true}),consumeQuota:async()=>{},recordUsage:async()=>({}),
+  onTiming:event=>timings.push(event),getClient:()=>({chat:{completions:{create:async()=>{throw new Error('down');}}}})});
+ assert.equal(failing.warm(),true);await tick();await tick();
+ assert.deepEqual(timings.map(t=>t.success),[false]);
+});

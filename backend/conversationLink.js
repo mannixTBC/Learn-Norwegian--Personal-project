@@ -226,6 +226,8 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       turns.clear(); stopDictation(); dropWarm(); engine?.cancel(secret);
     });
     send({ type:'ready', dictation:!!language });
+    // The learner has opened a conversation: have the model ready for its first turn.
+    try { engine?.warm?.(); } catch {}
   }
 };
 exports.PATH = PATH;
