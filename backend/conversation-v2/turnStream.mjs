@@ -183,16 +183,19 @@ export function createTurnStream(res,render=lessonSpeech,sse=false,since=Date.no
       if(voiced){
         chain=chain.then(async()=>{
           if(broken||closed)return;
-          let count=0;
+          // A voice that goes quiet for four seconds is given up on, however long the sentence.
+          let count=0,timer,quiet;
+          const silent=new Promise(done=>{quiet=()=>{clearTimeout(timer);timer=setTimeout(()=>done(false),4000);};});
+          quiet();
           const out=chunk=>{
+            quiet();
             const first=stages.voice===undefined;
             mark('voice');
             emit({type:'pcm',...(count++?{}:{text,rate:open.rate||24000}),data:chunk.toString('base64'),...(first?{timing:{...stages}}:{})});
           };
           for(const chunk of voiced.parts.waiting.splice(0))out(chunk);
           voiced.parts.out=out;
-          let timer;
-          const ok=await Promise.race([voiced.done,new Promise(done=>{timer=setTimeout(()=>done(false),8000);})]);
+          const ok=await Promise.race([voiced.done,silent]);
           clearTimeout(timer);voiced.parts.out=null;
           if(ok&&count){emit({type:'pcm-end',text});return;}
           if(count){emit({type:'pcm-end',text,cut:true});broken=true;return;}
