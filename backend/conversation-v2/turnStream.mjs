@@ -80,7 +80,8 @@ export async function streamedCompletion(stream,key,onFirst,onNext,onText){
       const split=afterLead(content);
       const more=split&&writtenReply(split.rest);
       const written=split?(more&&more.startsWith(split.lead)?more:[split.lead,more].filter(Boolean).join(' ')):writtenLead(content);
-      if(written)onText(written);
+      // The continuation alone is passed too, for a caller that spoke another opening.
+      if(written)onText(written,{rest:more||''});
     }
     if(!sent&&!refusal&&content.length<=3000){
       const field=firstField(content,key);

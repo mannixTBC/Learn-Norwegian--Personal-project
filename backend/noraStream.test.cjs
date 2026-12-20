@@ -495,3 +495,42 @@ test('opening a conversation warms the reply model once per quiet spell, with no
  assert.equal(failing.warm(),true);await tick();await tick();
  assert.deepEqual(timings.map(t=>t.success),[false]);
 });
+test('an opening written by a separate small call is spoken first when it is ready first, and the reply continues it',async()=>{
+ const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
+ const rest='"coach":null,"languageNotes":[],"remember":[],"levelNote":""}';
+ for(const [mode,opening,spoken,saved] of [
+  ['small first','Så koselig!',['Så koselig!','Hva heter hunden?'],'Så koselig! Hva heter hunden?'],
+  ['reply first','Så koselig!',['Det høres fint ut.','Hva heter hunden?'],'Det høres fint ut. Hva heter hunden?'],
+  ['refused','Hva heter den?',['Det høres fint ut.','Hva heter hunden?'],'Det høres fint ut. Hva heter hunden?'],
+  ['silent','',['Det høres fint ut.','Hva heter hunden?'],'Det høres fint ut. Hva heter hunden?'],
+ ]){
+  const {res,frames}=destination(),stream=createTurnStream(res,audio);
+  const requests=[];let free;const wait=new Promise(ok=>{free=ok;});
+  const h=harness(scenario,function(r){
+   requests.push(r);
+   if(r.response_format.json_schema.name==='conversation_v2_opening')return (async()=>{
+    if(mode==='reply first')await wait;
+    return {choices:[{finish_reason:'stop',message:{content:JSON.stringify({lead:opening})}}]};})();
+   return (async function*(){
+    if(mode!=='reply first'){await tick();await tick();await tick();}
+    yield {choices:[{delta:{content:'{"lead":"Det høres fint ut.",'}}]};
+    await tick();
+    yield {choices:[{delta:{content:'"reply":"Hva heter hunden?",'+rest},finish_reason:'stop'}]};
+   })();
+  },{leadField:true,leadModel:'tiny'});
+  await h.start();const pending=h.send(stream);
+  const result=await pending;free();await stream.result(result);
+  const small=requests.find(r=>r.response_format.json_schema.name==='conversation_v2_opening');
+  assert.equal(small.model,'tiny',mode);assert.equal(small.max_completion_tokens,40,mode);
+  assert.equal(small.messages.at(-1).content,h.command.text,mode);
+  assert.deepEqual(frames.filter(f=>f.audio).map(f=>f.text),spoken,mode);
+  assert.equal(result.messages.at(-1).text,saved,mode);
+  assert.equal(frames.filter(f=>f.type==='text').at(-1).text,saved,mode);
+ }
+ // Without a model named for it, no separate call is made.
+ const {res}=destination(),stream=createTurnStream(res,audio);const names=[];
+ const h=harness(scenario,async function*(r){names.push(r.response_format.json_schema.name);
+  yield {choices:[{delta:{content:'{"lead":"Så fint!","reply":"Hva liker du?",'+rest},finish_reason:'stop'}]};},{leadField:true});
+ await h.start();await stream.result(await h.send(stream));
+ assert.deepEqual(names,['conversation_v2_free_lead']);
+});

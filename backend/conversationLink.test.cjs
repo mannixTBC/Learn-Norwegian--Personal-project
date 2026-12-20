@@ -224,3 +224,39 @@ test('closing the link releases what it held', async t => {
   while (!state.released) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(state.stt.made[0].terminated, true);
 });
+test('a pause heard while the learner still speaks begins the turn, and more words stop it', async t => {
+  const {state, connect} = await fixture(t);
+  const begun = [], cancelled = [];
+  link.sessions.engine({
+    read: async (id, who) => ({id, ownerId:who, revision:4}),
+    prestart(key, who, snapshot, command) { begun.push(command.text); return true; },
+    cancel(key) { cancelled.push(key); },
+  });
+  process.env.CONVERSATION_V2_AHEAD_PAUSES = 'true';
+  t.after(() => { link.sessions.engine(undefined); delete process.env.CONVERSATION_V2_AHEAD_PAUSES; });
+  const client = connect();
+  await client.until(m => m.type === 'ready');
+  client.say({type:'listen', id:'p1', turn:{session, commandId:randomUUID(), expectedRevision:4}});
+  while (!state.stt.made.length) await new Promise(resolve => setTimeout(resolve, 5));
+  const upstream = state.stt.made[0];
+  upstream.accept();
+  await client.until(m => m.type === 'listening');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const heard = (transcript, is_final, speech_final) => upstream.emit('message', JSON.stringify({type:'Results', is_final, speech_final, channel:{alternatives:[{transcript}]}}));
+  const seen = async () => { client.say({type:'prepare'}); await new Promise(resolve => setTimeout(resolve, 20)); };
+  // A finished part without a pause begins nothing; a pause does.
+  heard('Jeg liker', true, false); await seen();
+  assert.deepEqual(begun, []);
+  heard('fisk.', true, true); await seen();
+  assert.deepEqual(begun, ['Jeg liker fisk.']);
+  // More words stop that start, and the next pause begins again.
+  heard('og', false, false); await seen();
+  assert.equal(cancelled.length, 1);
+  heard('og ris.', true, true); await seen();
+  assert.deepEqual(begun, ['Jeg liker fisk.', 'Jeg liker fisk. og ris.']);
+  // Released with the same words: nothing is begun twice.
+  client.say({type:'finish', id:'p1'}); await seen();
+  assert.equal(begun.length, 2);
+  upstream.emit('close', 1000);
+  await client.until(m => m.type === 'heard-end');
+});

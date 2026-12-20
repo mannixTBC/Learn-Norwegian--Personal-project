@@ -123,7 +123,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       let release;
       try { release = reserve(owner, unlimited(req)); }
       catch (error) { return send({ type:'heard-end', id, ok:false, code:error.code }); }
-      const current = dictation = { id, sent:false, turn:expected(turn), said:'', text:'', timer:setTimeout(() => current.source.cancel(), 70000) };
+      const current = dictation = { id, sent:false, turn:expected(turn), said:'', text:'', early:0, timer:setTimeout(() => current.source.cancel(), 70000) };
       // The first turn of a link has no remembered session yet: read it while the learner speaks.
       if (current.turn && engine && link.cache?.id !== current.turn.session) {
         const wanted = current.turn.session;
@@ -143,6 +143,15 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
             current.text = [current.said, part].filter(Boolean).join(' ');
             if (event.is_final) current.said = current.text;
             if (current.finishing) ahead(current);
+            // While the learner still holds the button: a pause the provider heard begins
+            // the turn from the words so far, a few times at most, and more words stop it.
+            else if (process.env.CONVERSATION_V2_AHEAD_PAUSES === 'true') {
+              if (current.begun && current.text.trim() !== current.begun) { current.begun = undefined; try { engine?.cancel(secret); } catch {} }
+              if (event.is_final && event.speech_final === true && current.early < 3 && !current.begun) {
+                ahead(current);
+                if (current.begun) { current.early++; current.begunAt = Date.now(); }
+              }
+            }
           },
           end(ok) {
             if (current.source !== source) return;
@@ -209,6 +218,8 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       else if (message.type === 'finish') {
         if (dictation?.id !== message.id) return;
         if (!dictation.source.finish()) return stopDictation();
+        // An early start is dropped after a few seconds: begin again rather than trust an old one.
+        if (dictation.begunAt && Date.now() - dictation.begunAt > 5000) dictation.begun = undefined;
         dictation.finishing = true; ahead(dictation);
       }
       else if (message.type === 'cancel') { if (dictation?.id === message.id) stopDictation(); }
