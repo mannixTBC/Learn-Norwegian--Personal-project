@@ -214,6 +214,28 @@ test('a link remembers the session its turn saved and begins the next turn from 
   while (cancelled.length === before) await new Promise(resolve => setTimeout(resolve, 5));
 });
 
+test('a conversation named when it opens is read and warmed before its first turn, once', async t => {
+  const {connect} = await fixture(t);
+  const reads = [], warmed = [];
+  link.sessions.engine({
+    read: async (id, who) => { reads.push(id); return id === session ? {id, ownerId:who, revision:0} : null; },
+    warm(snapshot) { warmed.push(snapshot?.id); },
+  });
+  t.after(() => link.sessions.engine(undefined));
+  const client = connect();
+  await client.until(m => m.type === 'ready');
+  const other = randomUUID();
+  client.say({type:'prepare', session});
+  client.say({type:'prepare', session});
+  client.say({type:'prepare', session:'not-a-session'});
+  client.say({type:'prepare', session:other});
+  while (reads.length < 2 || warmed.length < 2) await new Promise(resolve => setTimeout(resolve, 5));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  // Opening the link warms in general; the conversation it then names is warmed as itself.
+  assert.deepEqual(reads, [session, other]);
+  assert.deepEqual(warmed, [undefined, session]);
+});
+
 test('closing the link releases what it held', async t => {
   const {state, connect} = await fixture(t);
   const client = connect();

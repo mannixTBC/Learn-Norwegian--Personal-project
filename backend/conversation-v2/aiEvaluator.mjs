@@ -171,12 +171,31 @@ const usableNotes = (notes,messages,messageId) => (Array.isArray(notes)?notes:[]
   } catch {return [];}
 }).slice(0,2);
 
+// The unchanging start of a free reply's prompt. What changes every turn is sent after
+// it, so the provider can reuse this part from one request to the next.
+const freeOpening='\nAnswer the latest turn immediately in a short first sentence (usually 3–7 words). No generic opening or echo. Use the most recent correction when recalling a plan. Avoid repeating a previous question.';
+function freeSystem(definition,session,{split,led,stream}){
+  const {pace,...fixed}=definition;
+  return (split?replyRules:freeRules)+(led?leadRule:stream?freeOpening:'')+'\n'+JSON.stringify({...fixed,...(session.memory?.disabled?{personalization:false}:{})});
+}
 // Client is the existing OpenAI SDK instance. No credentials, environment, V1
 // progress or provider defaults are read here. Call only after the durable lease.
 // One token of a free reply, asked with the reply's own model and format, so that the
 // first turn after a quiet spell does not wait for a cold connection or for the
 // provider to prepare the format. It carries no learner text.
-export async function warmFreeReply({client,settings}){
+export async function warmFreeReply({client,settings,scenario,session}){
+  // With a conversation: its own instructions, which the provider then has ready for the
+  // first turn. The one token asked for is thrown away.
+  const known=scenario&&session&&scenario.kind==='free'&&!scenario.levelCheck&&scenario.maxTurns-session.turnCount-1>0;
+  const split=!!settings.splitReply,led=!!settings.leadField;
+  if(known){
+    const context=evaluationContext({scenario,session,command:{type:'warm'}});
+    await client.chat.completions.create({model:settings.streamModel||settings.model,
+      messages:[{role:'system',content:freeSystem(context.definition,session,{split,led,stream:true})},{role:'user',content:JSON.stringify({transcript:[]})}],
+      response_format:led?(split?replyLeadFormat:freeLeadFormat):split?replyFormat:freeFormat,max_completion_tokens:1,store:false,
+      ...(settings.streamTier?{service_tier:settings.streamTier}:{})},{timeout:8000,maxRetries:0});
+    return;
+  }
   await client.chat.completions.create({model:settings.streamModel||settings.model,
     messages:[{role:'system',content:'Reply in JSON.'},{role:'user',content:'Hei'}],
     response_format:settings.leadField?freeLeadFormat:freeFormat,max_completion_tokens:1,store:false,
@@ -318,9 +337,9 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
       const background=readMemory(session.memory,Date.now());
       const memory=background&&(background.notes.length||background.level)?{notes:background.notes.map(note=>note.text),level:background.level}:undefined;
       // What changes every turn goes last, so the provider can reuse the unchanged start of the prompt.
-      const {pace,...fixed}=context.definition;
-      const opening='\nAnswer the latest turn immediately in a short first sentence (usually 3–7 words). No generic opening or echo. Use the most recent correction when recalling a plan. Avoid repeating a previous question.';
-      const fixedText='\n'+JSON.stringify({...fixed,...(session.memory?.disabled?{personalization:false}:{})});
+      const {pace}=context.definition;
+      const system=shape=>freeSystem(context.definition,session,shape);
+      const fixedText=system({}).slice(freeRules.length);
       const turn={role:'user',content:JSON.stringify({memory,transcript:context.transcript,pace,remainingTurns})};
       const split=!!settings.splitReply&&!!stream&&!last;
       const led=!!settings.leadField&&!!stream&&!last;
@@ -358,7 +377,7 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
       const review=split?complete([{role:'system',content:notesRules+fixedText},turn],notesFormat,1600,12000,undefined,fast||modelSettings)
         .then(value=>value&&typeof value==='object'?value:{},error=>{if(signal?.aborted)throw error;return {};}):null;
       review?.catch(()=>{});
-      const said=await partner([{role:'system',content:(split?replyRules:freeRules)+(led?leadRule:stream?opening:'')+fixedText},turn],led?(split?replyLeadFormat:freeLeadFormat):split?replyFormat:freeFormat,split?900:2200,
+      const said=await partner([{role:'system',content:system({split,led,stream:!!stream})},turn],led?(split?replyLeadFormat:freeLeadFormat):split?replyFormat:freeFormat,split?900:2200,
        value=>value&&typeof value==='object'&&text(value.reply,1800),last?0:1,speak,led?joined:undefined);
       const result={...(review?await review:{}),reply:said.reply,...(review?{}:said)};
       const reply=finishSpeech(last&&questions(result.reply)?closings[scenario.learningLanguage]:result.reply.trim());

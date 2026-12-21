@@ -124,14 +124,15 @@ export function createAiEvaluatorForRequest({enabled=false,getClient,getSettings
     waiting.set(key,entry);
   };
   factory.cancel=drop;
-  // Called when a learner opens a conversation. At most one request per quiet spell.
-  factory.warm=()=>{
+  // Called when a learner opens a conversation. At most one request per quiet spell, and
+  // one more with the conversation itself once the link has read it.
+  factory.warm=input=>{
     let settings;
     try{settings=getSettings();}catch{return false;}
-    if(!settings?.warmOnOpen||Date.now()-asked<240000)return false;
+    if(!settings?.warmOnOpen||(!input&&Date.now()-asked<240000))return false;
     const since=asked=Date.now();
-    const done=success=>{try{onTiming({stage:'conversation_v2_warm',durationMs:Date.now()-since,success});}catch{}};
-    Promise.resolve().then(()=>warmFreeReply({client:getClient(),settings})).then(()=>done(true),()=>done(false));
+    const done=success=>{try{onTiming({stage:'conversation_v2_warm',...(input?{session:true}:{}),durationMs:Date.now()-since,success});}catch{}};
+    Promise.resolve().then(()=>warmFreeReply({client:getClient(),settings,...(input||{})})).then(()=>done(true),()=>done(false));
     return true;
   };
   return factory;

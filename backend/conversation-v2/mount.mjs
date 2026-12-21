@@ -62,7 +62,12 @@ export function mountConversationV2(app,{enabled=false,express,requireAuth,clien
       return true;
     },
     cancel:key=>evaluatorFactory?.cancel?.(key),
-    warm:()=>evaluatorFactory?.warm?.(),
+    warm(session){
+      if(!session)return evaluatorFactory?.warm?.();
+      const scenario=catalog.find(s=>s.id===session.scenarioId&&s.version===session.scenarioVersion);
+      if(!scenario||scenario.kind!=='free'||scenario.levelCheck||session.status!=='active'||session.mode==='live')return false;
+      return evaluatorFactory?.warm?.({scenario,session});
+    },
   });
   app.use('/api/conversations/v2',createConversationRouter({express,enabled:true,requireAuth,readEarly,openSpeech,catalog,canSaveLiveTranscript,access,meterVoice,refundQuota:ai?.refundQuota,issueLiveToken,
     forgetMemory:async owner=>{

@@ -103,6 +103,18 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       warm = openDictation(language);
       warmTimer = setTimeout(dropWarm, WARM);
     }
+    // Reads a conversation of this learner's before its turn arrives, and has the model
+    // ready for it. Once per conversation, and a few conversations per link at most.
+    const preloaded = new Set();
+    function preload(wanted) {
+      if (!engine || !uuid.test(wanted) || link.cache?.id === wanted || preloaded.has(wanted) || preloaded.size >= 5) return;
+      preloaded.add(wanted);
+      Promise.resolve().then(() => engine.read(wanted, owner)).then(snapshot => {
+        if (!snapshot || snapshot.ownerId !== owner || link.cache?.id === wanted || !links.has(secret)) return;
+        link.cache = { id:wanted, owner, snapshot };
+        try { engine.warm?.(snapshot); } catch {}
+      }).catch(() => { preloaded.delete(wanted); });
+    }
     // The turn the app will send if this utterance comes out as heard so far.
     const expected = turn => turn && uuid.test(turn.session) && uuid.test(turn.commandId) && Number.isSafeInteger(turn.expectedRevision)
       ? { session:turn.session, commandId:turn.commandId, expectedRevision:turn.expectedRevision } : undefined;
@@ -125,12 +137,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       catch (error) { return send({ type:'heard-end', id, ok:false, code:error.code }); }
       const current = dictation = { id, sent:false, turn:expected(turn), said:'', text:'', early:0, timer:setTimeout(() => current.source.cancel(), 70000) };
       // The first turn of a link has no remembered session yet: read it while the learner speaks.
-      if (current.turn && engine && link.cache?.id !== current.turn.session) {
-        const wanted = current.turn.session;
-        Promise.resolve().then(() => engine.read(wanted, owner)).then(snapshot => {
-          if (snapshot && snapshot.ownerId === owner && link.cache?.id !== wanted && links.has(secret)) link.cache = { id:wanted, owner, snapshot };
-        }).catch(() => {});
-      }
+      if (current.turn) preload(current.turn.session);
       const attach = (source, prepared) => {
         current.source = source;
         source.use({
@@ -213,7 +220,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       let message;
       try { message = JSON.parse(data.toString()); } catch { return client.close(1008); }
       if (!message || typeof message !== 'object') return client.close(1008);
-      if (message.type === 'prepare') prepare();
+      if (message.type === 'prepare') { prepare(); if (typeof message.session === 'string') preload(message.session); }
       else if (message.type === 'listen') listen(message.id, message.turn);
       else if (message.type === 'finish') {
         if (dictation?.id !== message.id) return;

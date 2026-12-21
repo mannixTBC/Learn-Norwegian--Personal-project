@@ -495,6 +495,38 @@ test('opening a conversation warms the reply model once per quiet spell, with no
  assert.equal(failing.warm(),true);await tick();await tick();
  assert.deepEqual(timings.map(t=>t.success),[false]);
 });
+test('a conversation that the link has read warms the model with the very instructions its first turn sends',async()=>{
+ const {createAiEvaluatorForRequest}=require('./conversation-v2/aiIntegration.mjs');
+ const {createSession}=require('./conversation-v2/engine.mjs');
+ const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
+ const session=createSession({scenario,ownerId:randomUUID(),sessionId:randomUUID(),supportLanguage:'ro',mode:'free',variantId:scenario.variants[0].id,now:Date.now()});
+ const requests=[],timings=[];
+ const factory=createAiEvaluatorForRequest({enabled:true,getSettings:()=>({model:'slow',streamModel:'quick',leadField:true,warmOnOpen:true,streamTier:'priority'}),
+  consumeQuota:async()=>{},recordUsage:async()=>({recorded:true}),onTiming:event=>timings.push(event),
+  getClient:()=>({chat:{completions:{create:async request=>{requests.push(request);return {choices:[]};}}}})});
+ // The quiet-spell limit of the general warming does not hold back a conversation's own.
+ assert.equal(factory.warm(),true);
+ assert.equal(factory.warm({scenario,session}),true);
+ await tick();await tick();await tick();
+ assert.equal(requests.length,2);
+ const warm=requests[1];
+ assert.equal(warm.model,'quick');assert.equal(warm.max_completion_tokens,1);assert.equal(warm.service_tier,'priority');
+ assert.equal(warm.response_format.json_schema.name,'conversation_v2_free_lead');
+ assert.equal(warm.messages[1].content,'{"transcript":[]}');
+ assert.deepEqual(timings.map(t=>[t.stage,!!t.session,t.success]),[['conversation_v2_warm',false,true],['conversation_v2_warm',true,true]]);
+ // The first turn's own request begins with exactly the same instructions and format.
+ const {res}=destination(),stream=createTurnStream(res,audio);
+ let turn;
+ const h=harness(scenario,function(request){
+  turn??=request;
+  return (async function*(){yield {choices:[{delta:{content:'{"lead":"Det høres fint ut.","reply":"Hva heter du?","coach":null,"languageNotes":[],"remember":[],"levelNote":""}'},finish_reason:'stop'}]};})();
+ },{leadField:true,streamModel:'quick'});
+ await h.start();await h.send(stream);
+ assert.equal(turn.model,'quick');
+ assert.equal(turn.messages[0].content,warm.messages[0].content);
+ assert.deepEqual(turn.response_format,warm.response_format);
+ assert.ok(warm.messages[0].content.length>2000);
+});
 test('an opening written by a separate small call is spoken first when it is ready first, and the reply continues it',async()=>{
  const scenario=freeConversations.find(s=>s.learningLanguage==='nb');
  const rest='"coach":null,"languageNotes":[],"remember":[],"levelNote":""}';
