@@ -26,7 +26,7 @@ export function featureFor(session, definition) {
 }
 
 // Mount before the backend's broad JSON parser. No caller-supplied owner or evaluation.
-export function createConversationRouter({express, enabled = false, requireAuth, serviceForRequest, catalog,forgetMemory,issueLiveToken,canSaveLiveTranscript,access,meterVoice,refundQuota,readEarly,openSpeech}) {
+export function createConversationRouter({express, enabled = false, requireAuth, serviceForRequest, catalog,forgetMemory,issueLiveToken,canSaveLiveTranscript,access,meterVoice,dialogueMinutes,refundQuota,readEarly,openSpeech}) {
   check(typeof requireAuth === 'function' && typeof serviceForRequest === 'function', 'INVALID_ROUTER_CONFIG');
   const router = express.Router();
   router.use((req,res,next) => {req.v2ReceivedAt=Date.now();next();});
@@ -59,6 +59,22 @@ export function createConversationRouter({express, enabled = false, requireAuth,
     const result = await access[operation](req, feature, id);
     if (!result.allowed) throw premiumRequired(feature);
     return result.reason;
+  };
+  // Premium dialogue draws on the monthly minutes it shares with Live. Asked beside
+  // the access check, so a turn does not wait twice. A free trial has no minutes.
+  // Returns the access reason and whether this turn is to be counted.
+  const allowSpoken = async (req, operation, feature, id) => {
+    const asked = dialogueMinutes?.status(req);
+    asked?.catch(() => {});
+    // A level test needs no access of its own: the account is only asked whether it is Premium.
+    const reason = feature ? await allow(req, operation, feature, id) : asked && (await access.check(req,'situation',id)).reason;
+    if (!asked || reason !== 'premium') return {reason,counted:false};
+    let usage;
+    try {usage = await asked;} catch {throw new ConversationError('V2_QUOTA_UNAVAILABLE');}
+    // A level test that has begun may be finished; a new one needs minutes.
+    if (usage && (feature || operation==='check') && !(usage.remainingSeconds > 0))
+      throw Object.assign(new ConversationError('V2_QUOTA_EXCEEDED'),{reason:'limit',renewsOn:usage.periodEnd});
+    return {reason,counted:!!usage};
   };
   router.delete('/memory',wrap(async(req,res)=>{
     check(req.body?.ownerId===req.userId,'INVALID_COMMAND');
@@ -94,7 +110,7 @@ export function createConversationRouter({express, enabled = false, requireAuth,
     check(definition,'INVALID_SCENARIO');
     const id = randomUUID(), feature = access ? featureFor(body, definition) : null;
     // Creating a session costs nothing: only check here, the first turn consumes.
-    if (feature) await allow(req,'check',feature,id);
+    if (feature || access && definition.levelCheck) await allowSpoken(req,'check',feature,id);
     const result = await service(req).start({...body,ownerId:req.userId,sessionId:id});
     res.status(201).json(result);
   }));
@@ -202,12 +218,19 @@ export function createConversationRouter({express, enabled = false, requireAuth,
       const command = {...req.body,type}; validateCommand(command);
       const id = sessionId(req);
       const callsProvider = type==='turn' || (type==='help' && command.kind==='example');
-      let trial;
+      let trial,counted=false;
       // Gate the dispatch on its own read, before replay, reservation or evaluation.
       const gate = !access || type==='liveTranscript' || type==='report' ? undefined : async (session,definition) => {
         const feature=featureFor(session,definition);
-        if (!feature) return;
-        const reason=await allow(req,callsProvider?'consume':'check',feature,id);
+        // A turn already saved is shown again even after the last minute is used.
+        const spoken=type==='turn' && !session.receipts?.some(r=>r.commandId===command.commandId);
+        if (!feature) {
+          if (spoken && definition.levelCheck) ({counted}=await allowSpoken(req,'consume',null,id));
+          return;
+        }
+        let reason;
+        if (spoken) ({reason,counted}=await allowSpoken(req,'consume',feature,id));
+        else reason=await allow(req,callsProvider?'consume':'check',feature,id);
         if (callsProvider && reason==='trial') trial=feature;
       };
       const sse=req.get('Accept')==='text/event-stream';
@@ -220,6 +243,9 @@ export function createConversationRouter({express, enabled = false, requireAuth,
       try {
         const result=await service(req).dispatch(id,req.userId,command,gate,stream);
         saved=true;
+        // Speech heard for a turn that is not counted (a trial) is dropped, never carried over.
+        if(type==='turn')void dialogueMinutes?.record(req,id,{counted,commandId:command.commandId,text:command.text,source:command.source,
+          reply:result.messages.find(m=>m.id===`assistant:${command.commandId}`)?.text}).catch(()=>console.warn('DIALOGUE_USAGE_RECORD_FAILED'));
         if(stream)await stream.result(result);
         else res.json(result);
       } catch (error) {
@@ -237,7 +263,7 @@ export function createConversationRouter({express, enabled = false, requireAuth,
     const code = error.type === 'entity.too.large' ? 'BODY_TOO_LARGE' : error.type === 'entity.parse.failed' ? 'INVALID_JSON'
       : error instanceof ConversationError || accessCodes.includes(error?.code) ? error.code : 'V2_UNAVAILABLE';
     const status = code === 'BODY_TOO_LARGE' ? 413 : statuses[code] || (code.startsWith('INVALID_') || code.startsWith('UNSUPPORTED_') || code==='UNKNOWN_VARIANT' ? 400 : 503);
-    res.status(status).json({code,...(code==='PREMIUM_REQUIRED'?{feature:error.feature}:{}),error:status >= 500 ? 'Conversația este indisponibilă momentan.' : 'Cererea nu poate fi procesată.'});
+    res.status(status).json({code,...(code==='PREMIUM_REQUIRED'?{feature:error.feature}:{}),...(error?.reason==='limit'?{reason:'limit',renewsOn:error.renewsOn}:{}),error:status >= 500 ? 'Conversația este indisponibilă momentan.' : 'Cererea nu poate fi procesată.'});
   });
   return router;
 }

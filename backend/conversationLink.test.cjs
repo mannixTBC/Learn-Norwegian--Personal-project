@@ -282,3 +282,19 @@ test('a pause heard while the learner still speaks begins the turn, and more wor
   upstream.emit('close', 1000);
   await client.until(m => m.type === 'heard-end');
 });
+
+test('what was dictated is kept for its conversation in seconds, also when it is cancelled', async t => {
+  const speech = require('./dialogueSpeech'), {state, connect} = await fixture(t), client = connect(), id = randomUUID();
+  await client.until(m => m.type === 'ready');
+  client.say({type:'prepare', session:id});
+  while (!state.stt.made[0]) await new Promise(done => setImmediate(done));
+  state.stt.made[0].accept();
+  client.say({type:'listen', id:'m1'});
+  await client.until(m => m.type === 'listening');
+  state.stt.made[0].emit('message', JSON.stringify({type:'Results', start:0, duration:3.5, is_final:true, channel:{alternatives:[{transcript:'Hei.'}]}}));
+  state.stt.made[0].emit('message', JSON.stringify({type:'Results', start:3.5, duration:2, channel:{alternatives:[{transcript:''}]}}));
+  await client.until(m => m.type === 'heard');
+  client.say({type:'cancel', id:'m1'});
+  await client.until(m => m.type === 'heard-end');
+  assert.equal(speech.settle(owner, id, {text:'Hei.', source:'voice', reply:''}), 6);
+});

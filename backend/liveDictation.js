@@ -2,10 +2,11 @@ const { randomBytes } = require('node:crypto');
 const { WebSocket, WebSocketServer } = require('ws');
 const tickets = new Map();
 
-exports.issue = (language, release) => {
+// spoken(seconds), when given, learns how long the utterance was.
+exports.issue = (language, release, spoken) => {
   const id = randomBytes(32).toString('hex');
   const timeout = setTimeout(() => { tickets.delete(id); release(); }, 15000);
-  tickets.set(id, {language, release, timeout});
+  tickets.set(id, {language, release, spoken, timeout});
   return id;
 };
 
@@ -75,11 +76,11 @@ exports.upgrade = (req,socket,head) => {
   wsServer.handleUpgrade(req,socket,head,client => {
     const shutdown = () => { if(client.readyState===WebSocket.OPEN)client.close(1011); };
     const timeout=setTimeout(shutdown,70000);
-    const dictation=exports.open(ticket.language);
+    const dictation=exports.open(ticket.language),clock=require('./dialogueSpeech').clock();
     dictation.use({
       ready(){if(client.readyState===WebSocket.OPEN)client.send('{"type":"ready"}');},
-      results(event){if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify(event));},
-      end(ok){if(client.readyState===WebSocket.OPEN)client.close(ok?1000:1011);},
+      results(event){clock.hear(event);if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify(event));},
+      end(ok){ticket.spoken?.(clock.seconds);if(client.readyState===WebSocket.OPEN)client.close(ok?1000:1011);},
     });
     client.on('error',shutdown);
     client.on('close',()=>{clearTimeout(timeout);dictation.cancel();});

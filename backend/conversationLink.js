@@ -7,6 +7,7 @@
 const { randomBytes } = require('node:crypto');
 const http = require('node:http');
 const { WebSocket, WebSocketServer } = require('ws');
+const speech = require('./dialogueSpeech');
 
 const PATH = '/api/conversations/v2/link';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -86,7 +87,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
     links.set(secret, link); open.set(owner, (open.get(owner) || 0) + 1);
     const language = dictationLanguage(req);
     const turns = new Map();
-    let dictation, warm, warmTimer, beating = true;
+    let dictation, warm, warmTimer, beating = true, conversation;
     const send = message => { if (client.readyState === WebSocket.OPEN) client.send(typeof message === 'string' ? message : JSON.stringify(message)); };
     const life = setTimeout(() => client.close(1000), LIFETIME);
     const beat = setInterval(() => {
@@ -138,11 +139,13 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       const current = dictation = { id, sent:false, turn:expected(turn), said:'', text:'', early:0, timer:setTimeout(() => current.source.cancel(), 70000) };
       // The first turn of a link has no remembered session yet: read it while the learner speaks.
       if (current.turn) preload(current.turn.session);
+      const spokenIn = current.turn?.session || conversation || link.cache?.id, clock = speech.clock();
       const attach = (source, prepared) => {
         current.source = source;
         source.use({
           ready() { send({ type:'listening', id }); },
           results(event) {
+            clock.hear(event);
             send('{"type":"heard","id":' + JSON.stringify(id) + ',"event":' + JSON.stringify(event) + '}');
             // The app's own rule: final parts add up, and the newest part may still change.
             const part = event.channel?.alternatives?.[0]?.transcript;
@@ -167,6 +170,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
             // What the app keeps is the final parts alone.
             if (ok && current.finishing) { current.text = current.said; ahead(current); }
             clearTimeout(current.timer); release();
+            speech.note(owner, spokenIn, clock.seconds);
             if (dictation === current) dictation = undefined;
             send({ type:'heard-end', id, ok });
           },
@@ -184,6 +188,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       if (!uuid.test(session) || !body || typeof body !== 'object' || turns.has(id) || turns.size >= 2) return fail(400);
       const payload = Buffer.from(JSON.stringify(body));
       if (payload.length > 16000) return fail(413);
+      conversation = session;
       prepare();
       const request = http.request({ host:'127.0.0.1', port, agent, method:'POST', path:'/api/conversations/v2/sessions/' + session + '/turns',
         headers:{ authorization:'Bearer ' + token, 'x-nordlingo-link':secret, 'content-type':'application/json', 'content-length':payload.length,
@@ -220,7 +225,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       let message;
       try { message = JSON.parse(data.toString()); } catch { return client.close(1008); }
       if (!message || typeof message !== 'object') return client.close(1008);
-      if (message.type === 'prepare') { prepare(); if (typeof message.session === 'string') preload(message.session); }
+      if (message.type === 'prepare') { prepare(); if (typeof message.session === 'string') { if (uuid.test(message.session)) conversation = message.session; preload(message.session); } }
       else if (message.type === 'listen') listen(message.id, message.turn);
       else if (message.type === 'finish') {
         if (dictation?.id !== message.id) return;
