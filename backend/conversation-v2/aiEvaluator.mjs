@@ -5,6 +5,7 @@ import {readMemory, validateAssessment, validateLanguageNotes, assessmentDisposi
 import {learningLanguages,supportLanguages,closings} from './languages.mjs';
 import {streamedCompletion} from './turnStream.mjs';
 import {earlyPractice,practiceCriteria,practiceReply,practiceRules} from './practicePolicy.mjs';
+import {REVIEW_POLICY_VERSION,reviewFormat,reviewRules,validateReview} from './review.mjs';
 
 export const EVALUATOR_POLICY_VERSION = 'v2-evidence-6';
 const object = properties => ({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
@@ -316,6 +317,18 @@ export function createAiEvaluator({client,settings,onUsage=()=>{},onTiming=()=>{
         {role:'user',content:JSON.stringify({transcript:context.transcript})}],exampleFormat,400);
       check(keys(result,['text','translation'])&&text(result.text,300)&&text(result.translation,400),'INVALID_AI_OUTPUT');
       return {example:{text:result.text.trim(),translation:result.translation.trim()}};
+    }
+    if(input.task==='report'&&scenario.kind==='free'){
+      check(session.mode==='free'&&session.status==='completed'&&session.messages.some(m=>m.role==='user'),'UNSUPPORTED_MODE');
+      const rules=reviewRules(learningLanguages[scenario.learningLanguage],supportLanguages[session.supportLanguage])+`\nThe learner's level is ${scenario.level}.`;
+      const data={transcript:context.transcript,earlierCorrections:(session.feedback?.languageNotes||[]).map(({messageId,quote,suggestion,explanation})=>({messageId,quote,suggestion,explanation}))};
+      for(let attempt=0;;attempt++){
+        try {
+          const result=await complete([{role:'system',content:rules+(attempt?'\nA previous review was rejected. Copy every quote exactly from a learner message and keep all texts nonempty and within the limits.':'')},
+            {role:'user',content:JSON.stringify(data)}],reviewFormat,3000);
+          return {review:validateReview(session,result),provenance:{model:settings.model,policyVersion:REVIEW_POLICY_VERSION}};
+        } catch(error){if(attempt||signal?.aborted)throw error;}
+      }
     }
     if(input.task==='report'){
       check(scenario.levelCheck===true&&session.status==='completed','UNSUPPORTED_MODE');

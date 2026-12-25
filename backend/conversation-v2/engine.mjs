@@ -1,3 +1,4 @@
+import {validateReview} from './review.mjs';
 import {hobbyPreference,safeProfile} from './memoryPolicy.mjs';
 import {assent,exchangeProof,interactionReady,groundedCoach} from './pedagogy.mjs';
 import {check, text, validateScenario} from './contract.mjs';
@@ -193,10 +194,12 @@ export function applyCommand({scenario, session, ownerId, command, evaluation, n
   check(command.expectedRevision === session.revision, 'REVISION_CONFLICT');
   const next = structuredClone(session);
   if (command.type === 'report') {
-    check(scenario.levelCheck === true, 'UNSUPPORTED_MODE');
+    const free = scenario.kind === 'free' && session.mode === 'free';
+    check(scenario.levelCheck === true || free, 'UNSUPPORTED_MODE');
     check(session.turnCount > 0, 'EMPTY_LEVEL_TEST');
-    check(!session.feedback?.report, 'REPORT_EXISTS');
-    next.feedback = {...(session.feedback || feedbackFor(scenario, session, [])), report: validateReport(scenario, session, evaluation?.report)};
+    check(!session.feedback?.report && !session.feedback?.review, 'REPORT_EXISTS');
+    next.feedback = {...(session.feedback || feedbackFor(scenario, session, [])),
+      ...(free ? {review: validateReview(session, evaluation?.review)} : {report: validateReport(scenario, session, evaluation?.report)})};
   } else if(command.type==='liveStart'){
     check(session.mode==='live'&&!session.liveStarted,'INVALID_LIVE_STATE');next.liveStarted=true;
   } else if(command.type==='liveTranscript'){

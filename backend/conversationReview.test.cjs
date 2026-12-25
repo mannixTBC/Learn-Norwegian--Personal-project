@@ -1,0 +1,30 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {freeConversations}=require('./conversation-v2/freeCatalog.mjs');
+const {createAiEvaluator}=require('./conversation-v2/aiEvaluator.mjs');
+const {createConversationService,createMemoryRepository}=require('./conversation-v2/service.mjs');
+
+const scenario=freeConversations[0],note={messageId:'user:one',quote:'på helgen',suggestion:'i helgen',explanation:'Se spune „i helgen”.'};
+const review={summary:'Ai vorbit despre weekend.',strength:{messageId:'user:one',quote:'Jeg skal',text:'Bravo.'},corrections:[note],next:'Povestește ce gătești.'};
+test('a finished free conversation is reviewed once from the whole transcript',async()=>{
+ const requests=[];
+ const client={chat:{completions:{create:async request=>{requests.push(request);
+  const turn=request.response_format.json_schema.name==='conversation_v2_free';
+  return {choices:[{finish_reason:'stop',message:{content:JSON.stringify(turn?{reply:'Så fint!',coach:null,languageNotes:[],remember:[],levelNote:''}:review)}}]};}}}};
+ const service=createConversationService({enabled:true,repository:createMemoryRepository(),catalog:freeConversations,evaluate:createAiEvaluator({client,settings:{model:'mock'}})});
+ const start=id=>service.start({ownerId:'owner',sessionId:id,scenarioId:scenario.id,scenarioVersion:scenario.version,supportLanguage:'ro',mode:'free',variantId:'reference'});
+ const command=(type,commandId,expectedRevision,more={})=>({type,commandId,expectedRevision,...more});
+ await start('r');
+ await service.dispatch('r','owner',command('turn','one',0,{text:'Jeg skal stå hjem på helgen.',source:'voice'}));
+ await assert.rejects(service.dispatch('r','owner',command('report','early',1)),e=>e.code==='SESSION_ACTIVE');
+ await service.dispatch('r','owner',command('finish','end',1));
+ const done=await service.dispatch('r','owner',command('report','review',2));
+ assert.deepEqual(done.feedback.review.corrections,[note]);
+ assert.equal(done.feedback.review.strength,null);
+ assert.match(requests.at(-1).messages[0].content,/ONLY in Romanian/);
+ assert.match(requests.at(-1).messages[1].content,/"source":"voice"/);
+ const calls=requests.length;
+ assert.deepEqual(await service.dispatch('r','owner',command('report','again',3)),done);assert.equal(requests.length,calls);
+ await start('empty');await service.dispatch('empty','owner',command('finish','end',0));
+ await assert.rejects(service.dispatch('empty','owner',command('report','review',1)),e=>e.code==='UNSUPPORTED_MODE');
+});

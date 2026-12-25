@@ -32,6 +32,10 @@ Live V2 is a separate opt-in `live` adapter on the same mount. Free definitions 
 
 Owner, session ID, type overrides and assessments cannot be supplied by the caller. Duplicate accepted commands return the latest snapshot. Different payload with the same command ID returns 409. SESSION_BUSY returns 409 while another worker holds the lease; clients should resume and retry the same command, not generate new IDs automatically. Responses are no-store and errors redact internals. The JSON parser limit is 16kb.
 
+## Free conversation review
+
+A completed `mode: free` session with at least one learner turn accepts the same `report` command, once. The evaluator (policy `v2-free-review-1`, `review.mjs`) reads the whole transcript and stores `feedback.review`: a summary, one thing done well (never from a reply that has a correction), up to five corrections in order of importance and one thing to try next, all in the support language. It uses one unit of the AI quota. No migration beyond the level test report is needed. `review.mjs` is identical in the app and backend repositories.
+
 ## Opt-in composition
 
 Apply the new migration in a test environment first. Copy this directory to `backend/conversation-v2`; copy `content-authoring/conversations/pilot.mjs` as `backend/conversation-v2/pilot.mjs`. Mount before the broad JSON parser in app.js:

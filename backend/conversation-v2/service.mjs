@@ -55,14 +55,15 @@ export function createConversationService({enabled = false, repository, catalog,
       if (replayReceipt(session, command)) return sessionView(session);
       const report = command.type === 'report';
       // The final report is written once; asking again returns it without a new call.
-      if (report && session.status === 'completed' && session.feedback?.report) return sessionView(session);
+      if (report && session.status === 'completed' && (session.feedback?.report || session.feedback?.review)) return sessionView(session);
       if (report) check(session.status === 'completed', 'SESSION_ACTIVE');
       else check(session.status === 'active', 'SESSION_ENDED');
       check(command.expectedRevision === session.revision, 'REVISION_CONFLICT');
       check(session.receipts.length < 100, 'SESSION_COMMAND_LIMIT');
       const scenario = definition(session);
       check(!(scenario.levelCheck&&command.type==='help'&&command.kind!=='translation'),'HELP_UNAVAILABLE');
-      check(!report || scenario.levelCheck === true, 'UNSUPPORTED_MODE');
+      // A final level test gets its report, a free conversation with replies its review.
+      check(!report || scenario.levelCheck === true || scenario.kind === 'free' && session.mode === 'free' && session.turnCount > 0, 'UNSUPPORTED_MODE');
       if (report) check(session.turnCount > 0, 'EMPTY_LEVEL_TEST');
       let lease, begun;
       if (repository.reserve) {
