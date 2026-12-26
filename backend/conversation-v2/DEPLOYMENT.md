@@ -34,7 +34,7 @@ Owner, session ID, type overrides and assessments cannot be supplied by the call
 
 ## Free conversation review
 
-A completed `mode: free` session with at least one learner turn accepts the same `report` command, once. The evaluator (policy `v2-free-review-1`, `review.mjs`) reads the whole transcript and stores `feedback.review`: a summary, one thing done well (never from a reply that has a correction), up to five corrections in order of importance and one thing to try next, all in the support language. It uses one unit of the AI quota. No migration beyond the level test report is needed. `review.mjs` is identical in the app and backend repositories.
+A completed `mode: free` session with at least one learner turn accepts the same `report` command, once. The evaluator (policy `v2-free-review-2`, `review.mjs`) reads the whole transcript and stores `feedback.review`: a summary, one thing done well (never from a reply that has a correction), up to five corrections in order of importance and one thing to try next, all in the support language. It uses one unit of the AI quota. No migration beyond the level test report is needed. `review.mjs` is identical in the app and backend repositories.
 
 ## Opt-in composition
 

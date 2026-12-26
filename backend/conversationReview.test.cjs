@@ -22,6 +22,8 @@ test('a finished free conversation is reviewed once from the whole transcript',a
  assert.deepEqual(done.feedback.review.corrections,[note]);
  assert.equal(done.feedback.review.strength,null);
  assert.match(requests.at(-1).messages[0].content,/ONLY in Romanian/);
+ assert.match(requests.at(-1).messages[0].content,/correct only the word order/);
+ assert.match(requests.at(-1).messages[0].content,/never with "next time"/);
  assert.match(requests.at(-1).messages[1].content,/"source":"voice"/);
  const calls=requests.length;
  assert.deepEqual(await service.dispatch('r','owner',command('report','again',3)),done);assert.equal(requests.length,calls);
