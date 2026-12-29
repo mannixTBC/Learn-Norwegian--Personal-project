@@ -11,6 +11,7 @@ const { getPreparedQuestions, getPreparedQuestionTranslation } = require('./voic
 const policy = require('./dialoguePolicy');
 const teaching = require('./lessonDialogue.cjs');
 const {lessonSupport} = require('./lessonSupport');
+const {lessonHint} = require('./feedbackText');
 
 const targetPhrase=(original,translation)=>require('./localTutorContent.cjs').active()?require('./localTutorContent.cjs').phrase(translation):original;
 const MAX_TURNS = 8;
@@ -655,9 +656,13 @@ const finalizeTurn = (result, session, context, message = '') => {
   if (result.intent === 'stop') return localTurn(session, context, 'stop');
   const advance = result.advanceTurn === true && ['answer', 'refusal'].includes(result.intent);
   if (!advance) {
-    return { ...result, intent: result.intent, advanceTurn: false, done: false,
-      reply: isUsableReply(result.reply, context) ? result.reply : targetPhrase('Vi holder oss til denne situasjonen.','Let’s stay with this situation.'),
-      question: session.lastQuestion, ...supportForQuestion(context, session.lastQuestion, result), correction: null, memory: null };
+    const reply = isUsableReply(result.reply, context) ? result.reply : targetPhrase('Vi holder oss til denne situasjonen.','Let’s stay with this situation.');
+    const support = supportForQuestion(context, session.lastQuestion, result);
+    // The same question stands because the reply was about something else: say what it means.
+    // Help and a request to repeat have been answered already.
+    const meaning = !['help', 'repeat'].includes(result.intent) && support.questionTranslation ? '\n' + lessonSupport('translation', support.questionTranslation) : '';
+    return { ...result, intent: result.intent, advanceTurn: false, done: false, reply: reply + meaning,
+      question: session.lastQuestion, ...support, correction: null, memory: null };
   }
   const state = { ...policy.applyEvidence(session, context, result, message),
     orderedItems: policy.orderedItemsFor(session, context, message) };
@@ -678,9 +683,15 @@ const finalizeTurn = (result, session, context, message = '') => {
     && policy.learningSummary(nextState, context).goals.every((goal) => goal.kind !== 'objective' || goal.status !== 'unpractised');
   const question = complete || limit || closed ? null : nextQuestionFor({ ...session, ...state }, context, candidate);
   const done = complete || limit || !question;
+  const reply = done && !isUsableReply(result.reply,context) ? targetPhrase('Takk for samtalen. Vi avslutter her.','Thank you for the conversation.') : acceptedReplyFor(result, session, context, message);
+  // A goal left open by a wrong form, or a question that comes back, is explained in the
+  // support language. Without it the learner cannot know what is still missing.
+  const blocking = done ? null : policy.blockingCorrection(context, result, message, state.progress);
+  const returning = !done && !isNewQuestion(question, session.askedQuestions || []);
+  const hint = blocking ? lessonHint(blocking) : returning ? lessonHint({ goal: openObjectives({ ...session, ...state }, context)[0]?.label }) : '';
   return { ...result, ...state, understood: true, advanceTurn: true, done,
     endReason: done ? complete ? 'objectives_covered' : limit ? 'turn_limit' : 'practice_complete' : null,
-    reply: done && !isUsableReply(result.reply,context) ? targetPhrase('Takk for samtalen. Vi avslutter her.','Thank you for the conversation.') : acceptedReplyFor(result, session, context, message),
+    reply: hint ? reply + '\n' + hint : reply,
     question, ...supportForQuestion(context, question, result),
     coach, correction: null, reviewCandidates: reviewCandidates.slice(-3),
     memory: result.memory && !policy.sensitive(result.memory) ? result.memory : null };

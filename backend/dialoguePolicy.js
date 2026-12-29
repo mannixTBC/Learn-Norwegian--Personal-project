@@ -87,6 +87,12 @@ const correctionFor = (result, message) => {
     || result.correctionConfidence !== 'high') return null;
   return lessonCorrection.correctionFor(result.correction, message, sensitive);
 };
+// The correction that kept a goal open in this turn: the learner has to hear the right
+// form now, not only when the dialogue is over.
+const blockingCorrection = (context, result, message, progress) => {
+  const correction = correctionFor(result, message);
+  return correction && goalsFor(context).some((goal) => !progress[goal.id] && lessonCorrection.concernsGoal(correction, goal)) ? correction.note : null;
+};
 const correctionCandidate = (result, message) => correctionFor(result, message)?.note || null;
 
 const learningSummary = (session, context) => {
@@ -104,4 +110,4 @@ const learningSummary = (session, context) => {
 
 const feedbackFor = (session, context) => require('./feedbackText').lessonFeedback(session, learningSummary(session, context));
 
-module.exports = { normalize, containsQuote, sensitive, goalsFor, situationFor, contextualSupport, applyEvidence, correctionCandidate, learningSummary, feedbackFor, validOrderedItems, orderedItemsFor, repeatsCafeOrder };
+module.exports = { normalize, containsQuote, sensitive, goalsFor, situationFor, contextualSupport, applyEvidence, blockingCorrection, correctionCandidate, learningSummary, feedbackFor, validOrderedItems, orderedItemsFor, repeatsCafeOrder };

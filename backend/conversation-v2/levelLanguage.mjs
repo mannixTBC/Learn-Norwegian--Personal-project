@@ -22,6 +22,7 @@ const expected={
 export const languageRules=level=>[
  'language rates HOW learner messages are written in learningLanguage. It is separate from the criteria: a goal expressed in poor but understandable learningLanguage stays met, and content never improves a rating. A message that is not in learningLanguage never demonstrates a criterion.',
  'language: exactly one entry for every id in unratedMessages, each message judged on its own. First list in mistakes up to four certain grammar mistakes: wrong copies the exact wrong words of that message, one to four words, and right is the correct form. Never list style, punctuation, capitalization or a form that is also correct. Then choose the rating that these mistakes justify.',
+ 'mistakes only supports the rating and is never shown to the learner. Every mistake that you list there for the latest learner message also needs its own entry in languageNotes, the most serious first, even when the rating is at_level.',
  `Ratings for level ${level}: ${expected[level]}`,
  'too_short: a few correct words, a greeting, a brief correct reply or words copied from the partner, which say nothing about the level. A short but correct message is never below_level. other_language: written mainly in another language than learningLanguage. For source voice ignore punctuation, capitalization, names and single odd words. When torn between at_level and below_level choose at_level.',
 ].join('\n');

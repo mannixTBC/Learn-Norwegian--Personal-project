@@ -78,11 +78,11 @@ const namedForms = (label) => [...String(label).matchAll(/[«„“"]([^»”“
 
 // A goal about a form is not shown by the very words that got that form wrong.
 // The model names the goals; a form quoted in the goal itself is the backstop.
+const concernsGoal = (correction, goal) => correction.goalIds.includes(goal.id) || namedForms(goal.label).some((form) => correction.forms.has(form));
 function spoilsGoal(correction, goal, quote, message) {
-  if (!correction) return false;
-  if (!correction.goalIds.includes(goal.id) && !namedForms(goal.label).some((form) => correction.forms.has(form))) return false;
+  if (!correction || !concernsGoal(correction, goal)) return false;
   const place = locate(message.normalize('NFC'), quote);
   return !!place && place.from < correction.changed.to && correction.changed.from < place.to;
 }
 
-module.exports = { correctionFor, spoilsGoal, locate, words };
+module.exports = { correctionFor, concernsGoal, spoilsGoal, locate, words };

@@ -19,6 +19,8 @@ const frequent={
  lt:'ir ar kad taip tai gali yra i reikia kaip turi ne su bet ka kas is tada turime buti jei del mano man kai dar as tiek tuomet nuo galime nori buvo ji tik noriu gerai turiu kada jis po apie pries vienas laiko nors aciu galima uz noreciau galiu jie per daugiau tavo paaiskinti pirmiausia gyvenu iki siek dabar taciau pat mums esu prie savo tinka vis cia sis kainuoja ko turetume tau tarp turetu gyvena valanda si norime jos viena siandien koks kiek butu nei laika patikrinti ten jau todel visi rodo butent nera rytoj daug be klausima seima sia vardas kur namuose tuo kritika karta kurie aiskiai kartu ja truksta zmoniu galite padaryti priemone lieka atrodo ataskaita salyga galetum pasakyti tikslas pateikti tu kita kalbu kodel informacija visiems susijes kuo diena parodyti abu darba vertus mes buvau turejau norejau galejau nes labai gal padare ju patinka musu o to bus du',
 };
 const sets=Object.fromEntries(Object.entries(frequent).map(([language,words])=>[language,new Set(words.split(' '))]));
+// The frequent words of one language, without diacritics.
+export const courseWords=language=>sets[language];
 // Too close to tell apart reliably from a few words; the model judges these.
 const close=language=>['nb','da','sv'].includes(language)?['nb','da','sv']:[language];
 const wordsOf=text=>text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().match(/\p{L}+/gu)||[];

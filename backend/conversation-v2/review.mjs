@@ -1,18 +1,19 @@
 import {check,text} from './contract.mjs';
 import {sameWords,tenseRule} from './languageNotes.mjs';
+import {inSupport,supportRule} from './supportText.mjs';
 
 // The review of a finished free conversation, written once from the whole
 // transcript. The model picks and explains; every quote must be the learner's own.
-export const REVIEW_POLICY_VERSION = 'v2-free-review-4';
+export const REVIEW_POLICY_VERSION = 'v2-free-review-5';
 export const REVIEW_CORRECTIONS = 5;
 const string = {type:'string'};
 const object = properties => ({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
-export const reviewFormat = {type:'json_schema',json_schema:{name:'conversation_v2_free_review',strict:true,schema:object({
-  summary:string,
-  strength:{anyOf:[{type:'null'},object({messageId:string,quote:string,text:string})]},
-  corrections:{type:'array',items:object({rule:string,messageId:string,quote:string,suggestion:string,explanation:string})},
-  next:string,
-})}};
+export const reviewFormat = support => ({type:'json_schema',json_schema:{name:'conversation_v2_free_review',strict:true,schema:object({
+  [inSupport('summary',support)]:string,
+  strength:{anyOf:[{type:'null'},object({messageId:string,quote:string,[inSupport('text',support)]:string})]},
+  corrections:{type:'array',items:object({rule:string,messageId:string,quote:string,suggestion:string,[inSupport('explanation',support)]:string})},
+  [inSupport('next',support)]:string,
+})}});
 export const reviewRules = (learning,support,learningLanguage) => [
   `You review a finished free conversation between a ${learning} learner and Nora. Do not roleplay and do not continue the conversation.`,
   `Write summary, strength.text, every explanation and next ONLY in ${support}, addressing the learner directly and informally. Only quotes, suggestions and short quoted examples stay in ${learning}.`,

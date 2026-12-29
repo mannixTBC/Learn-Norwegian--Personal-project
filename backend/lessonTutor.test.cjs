@@ -248,3 +248,40 @@ test('a missing accent is not shown as a mistake, another letter still is',()=>{
  assert.equal(note('zwei Apfel','zwei Apfel','zwei Äpfel','Pluralul lui „Apfel” primește umlaut.').corrected,'zwei Äpfel');
  assert.equal(note('jeg gar hjem','gar','går','Verbul „gå” se scrie cu å.').corrected,'går');
 });
+test('a question that comes back says what is still missing, in every support language',()=>{
+ for(const support of Object.keys(require('./conversation-v2/languages.mjs').supportLanguages)){
+  const pair=(support==='de'?'nb':'de')+':'+support;
+  withPair(pair,()=>{
+   const context=tutor.lessonFor({level:'A1',lessonId:1});let session=tutor.newSession(context,'learner').session;
+   const [first,second]=context.lesson.conversationPrompts.map(([question])=>question);
+   const say=question=>{const next=turn(session,context,'Mir gut.',{reply:'Gut.',question,coveredQuestions:[0,1,2].map(index=>({index,quote:'Mir gut'}))});session=next.session;return next.result;};
+   assert.equal(say('Und was machst du heute?').reply,'Gut.','a new question needs no explanation: '+pair);
+   const back=say(first);
+   const missing=policy.goalsFor(context).find(goal=>goal.kind==='objective').label.replace(/[.!?]+$/u,'');
+   assert.equal(back.question,first);assert.notEqual(first,second);
+   assert.ok(back.reply.startsWith('Gut.\n')&&back.reply.endsWith(missing+'.'),pair+': '+back.reply);
+  });
+ }
+});
+test('a wrong form that keeps a goal open is shown at once, any other mistake waits for the end',()=>{
+ const context=tutor.lessonFor({level:'A1',lessonId:1}),session=tutor.newSession(context,'learner').session;
+ const form=policy.goalsFor(context).find(goal=>goal.label.includes('„Jeg heter”')).id;
+ const say=(message,...args)=>turn(session,context,message,{reply:'Hyggelig å møte deg.',question:'Hva liker du?',...fix(...args),evidence:[{id:'o1',quote:message}]});
+ const shown=say('Jeg hete Alex','Jeg hete','Jeg heter Alex.','Verbul la prezent primește terminația „-r”.',[form]).result;
+ assert.equal(shown.reply,'Hyggelig å møte deg.\nReține: „Jeg heter Alex”.');
+ assert.equal(shown.progress.o1.status,'independent','the name itself was said');assert.equal(shown.progress[form],undefined);
+ assert.equal(say('Jeg heter Alex og liker et bok','et bok','en bok','Substantivul „bok” nu este neutru aici.').result.reply,'Hyggelig å møte deg.');
+ // Nothing is added to the last reply: the final feedback says it.
+ const last=turn(session,context,'Jeg hete Alex',{reply:'Ha det bra.',question:null,...fix('Jeg hete','Jeg heter','Verbul la prezent primește terminația „-r”.',[form])});
+ if(last.result.done)assert.equal(last.result.reply,'Ha det bra.');
+});
+test('an answer to something else gets the meaning of the question that stands, help and a repetition do not',()=>{
+ for(const support of ['ro','en','de','es','pl','lt','uk','ar'])withPair('nb:'+support,()=>{
+  const context=tutor.lessonFor({level:'A1',lessonId:1}),session=tutor.newSession(context,'learner').session;
+  const say=intent=>turn(session,context,'Jeg er litt trøtt.',{intent,advanceTurn:false,reply:'Jeg skjønner.'}).result;
+  const meaning=context.lesson.conversationPrompts[0][1],other=say('other');
+  assert.equal(other.question,context.lesson.conversationPrompts[0][0]);
+  assert.ok(other.reply.startsWith('Jeg skjønner.\n')&&other.reply.includes(meaning),support+': '+other.reply);
+  assert.equal(say('help').reply,'Jeg skjønner.');assert.equal(say('repeat').reply,'Jeg skjønner.');
+ });
+});

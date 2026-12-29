@@ -337,7 +337,7 @@ test('API chat: sesiune compactă, comenzi locale, un singur apel structurat și
     })).json();
     assert.equal(understoodStay.turn, 0, 'A clear Norwegian aside can keep the current turn');
     assert.equal(understoodStay.done, false);
-    assert.equal(understoodStay.reply, 'Jeg forstår. Ta den tiden du trenger.');
+    assert.equal(understoodStay.reply, 'Jeg forstår. Ta den tiden du trenger.\nÎntrebarea înseamnă „Cum te numești?”. Răspunde cât poți de simplu.');
     assert.equal(understoodStay.question, understoodStart.question);
     assert.doesNotMatch(understoodStay.reply, /forstod ikke/i);
     assert.equal(decodeSession(understoodStay.sessionToken).history.at(-2).content, 'Jeg må tenke litt.');

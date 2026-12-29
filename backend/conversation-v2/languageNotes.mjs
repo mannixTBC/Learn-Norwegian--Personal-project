@@ -1,14 +1,14 @@
 // Corrections of one learner message: what the model is asked for, and what of its
-// answer may be shown. Used by free conversation; the filters also serve situations
-// and level tests.
+// answer may be shown. The same rules serve free conversation, situations and level tests.
 import {errorKinds} from './memoryPolicy.mjs';
 import {supportLanguages} from './languages.mjs';
+import {feedbackWords as lists,inSupport,withoutQuotes} from './supportText.mjs';
 
 export const NOTES_LIMIT = 3;
 const string = {type:'string'};
 // The support language is part of the field's own name: asked for a plain "explanation"
 // the model often writes it in the language being learned.
-export const explanationField = support => 'explanationIn'+supportLanguages[support];
+export const explanationField = support => inSupport('explanation',support);
 // quoteIs comes after the suggestion: the model compares both before it decides
 // whether the learner was wrong at all.
 export const noteItem = support => {
@@ -32,6 +32,19 @@ const accepted = {
   pt:'Brazilian and European forms; a gente for nós; the pronoun before or after the verb; tu or você',
   it:'the present for the future; passato prossimo or remoto as regions differ; gli for loro; the subject pronoun kept or left out',
 };
+// How people say yes to a price, a time or an offer. None of them is better than another.
+const agreeing = {
+  nb:'det er greit, det er fint, det går fint, det går bra',
+  da:'det er fint, det er i orden, det går fint, det er helt okay',
+  sv:'det går bra, det är bra, det är okej, det blir bra',
+  de:'das ist in Ordnung, das ist gut, das passt, das geht',
+  nl:'dat is goed, dat is prima, dat is oké, dat kan',
+  en:"that's fine, that's OK, that works",
+  fr:'ça va, ça me va, c’est bon, d’accord',
+  es:'está bien, vale, me parece bien, de acuerdo',
+  pt:'está bom, está bem, tudo bem, pode ser',
+  it:'va bene, per me va bene, d’accordo',
+};
 // In German or Spanish the present also covers what began earlier and goes on ("desde el
 // lunes"); English and the Scandinavian languages need the perfect there.
 const ongoing = {de:1,nl:1,es:1,fr:1,it:1,pt:1};
@@ -43,8 +56,9 @@ export const notesRule = (learningLanguage,learning,support) => [
   'Order of importance: first anything that changes or blurs the meaning, a wrong, missing or misplaced verb, a wrong tense or auxiliary; then agreement, case, gender and articles; then prepositions, small words, spelling. When there are more mistakes than entries leave out the least important.',
   `messageId and quote: an exact substring of that message, only the words that must change, at most 600 characters; never the whole message when a part is enough. suggestion: those words corrected in natural ${learning}; keep every word that was right.`,
   `quoteIs: judge the quote again next to your suggestion. wrong ONLY if a careful examiner of ${learning} would mark it as an error in this context. also_accepted if the standard language allows both, or the learner's tense, form or word order can be right in some reading (a state that still holds may stay in the present). style_only if yours is merely nicer or more formal. Leave out what is not wrong.`,
-  `Accepted, never a mistake: ${accepted[learningLanguage]}.`,
-  `kind: the kind of mistake. ${explanationField(support)}: one or two short sentences in ${support==='ar'?'Modern Standard Arabic':supportLanguages[support]} giving the reason; only quoted ${learning} examples stay in ${learning}.`,
+  `Accepted, never a mistake: ${accepted[learningLanguage]}; every usual way to accept a price, time or offer, also with the price or time itself as the subject (${agreeing[learningLanguage]}).`,
+  'A verb left in the infinitive or the bare stem where a finite form is needed, and a verb that does not agree with its subject, is always wrong and always listed, however clear the meaning is. Quote then only the words around the verb and leave the rest of the sentence as it was: replacing an understandable word by a more idiomatic one is no part of that correction.',
+  `kind: the kind of mistake. ${explanationField(support)}: one or two short sentences in ${support==='ar'?'Modern Standard Arabic':supportLanguages[support]} giving the reason; only quoted ${learning} examples stay in ${learning}, always in quotation marks; grammar terms are in ${supportLanguages[support]}. Name the rule that was broken; never say only that yours sounds more natural.`,
   tenseRule(learningLanguage)+' Such a present is also_accepted.',
   'Do not invent mistakes and do not infer pronunciation from text. In typed text ignore a missing capital at the start of a sentence and missing punctuation. For source voice ignore case, punctuation, word division and uncertain transcriptions, especially names and numbers. A message or word in the support language is not a mistake. When unsure or when nothing is wrong, use an empty array.',
 ].join('\n');
@@ -93,27 +107,10 @@ export function sameWords(quote,suggestion,message) {
   return opens && rest.join('')===others.join('') && first.toLowerCase()===other.toLowerCase();
 }
 
-// Common words that tell the languages apart. Words several of them share cancel out.
-const common = {
-  ro:'este sunt și sau pentru că în din care nu se la cu după când verbul folosești folosește trebuie aici mai o un forma prima corect corectă înainte apoi spune iar deoarece trecut substantivul propoziția',
-  en:'the is are and or of to in that this with after when use used here not it verb you form because before noun should needs comes past word means',
-  de:'der die das ist sind und oder für dass nicht mit nach wenn hier ein eine wird man verb steht form du weil vor im den dem bei muss heißt vergangenheit deutschen',
-  es:'el los las es son y o para que no se con después cuando aquí un una usa verbo forma porque antes en del debe pasado palabra significa se',
-  pl:'jest są i lub dla że nie się po z gdy kiedy tutaj czasownik forma używamy używa bo przed w na do to ponieważ należy rzeczownik oznacza zdaniu przeszły tym być',
-  lt:'yra ir arba kad ne su po kai čia veiksmažodis forma vartojama vartojamas nes prieš į iš tai reikia todėl būtasis laikas daiktavardis reiškia sakinyje turi būti kuris vartok',
-  nb:'er og eller for at ikke det som med etter når her en et på verbet brukes bruker du fordi før til skal må står norsk setning fortid betyr vi',
-  da:'er og eller for at ikke det som med efter når her en et på verbet bruges bruger du fordi før til skal må står dansk sætning datid betyder vi',
-  sv:'är och eller för att inte det som med efter när här en ett på verbet används använder du eftersom före till ska måste står svenska mening betyder vi',
-  nl:'is zijn en of voor dat niet het met na wanneer hier een de op werkwoord gebruikt gebruik je omdat staat moet van verleden zin betekent wordt',
-  fr:'est sont et ou pour que ne pas le la les avec après quand ici un une verbe utilise forme parce avant dans du des on il faut passé mot signifie se',
-  it:'è sono e o per che non si il la gli con dopo quando qui un una verbo usa forma perché prima nel di del deve passato parola significa',
-  pt:'é são e ou para que não se o os as com depois quando aqui um uma verbo usa forma porque antes em no na do da deve passado palavra significa',
-};
-const lists = Object.fromEntries(Object.entries(common).map(([language,list]) => [language,new Set(list.split(' '))]));
 const scripts = {uk:/\p{Script=Cyrillic}/gu,ar:/\p{Script=Arabic}/gu};
 // 'support', 'other' or 'unsure'. Quoted examples stay in the course language and do not count.
 export function explanationLanguage(value,support,learning) {
-  const own = value.replace(/„[^”“"]*[”“"]|“[^”]*”|«[^»]*»|"[^"]*"|‘[^’]*’|(?<!\p{L})'[^']*'(?!\p{L})/gu,' ');
+  const own = withoutQuotes(value);
   if (scripts[support]) {
     const inScript = (own.match(scripts[support])||[]).length, all = (own.match(/\p{L}/gu)||[]).length;
     return !all ? 'unsure' : inScript>all/2 ? 'support' : 'other';

@@ -22,4 +22,12 @@ function lessonFeedback(session, summary, language = currentLanguages().supportL
   const suggestion = correction ? `${p[4]} „${correction.corrected}”.` : missing ? `${p[5]} ${short(missing.label)}.` : p[6];
   return `${success} ${suggestion}`;
 }
-module.exports = {lessonFeedback};
+// One line for the learner while the dialogue goes on, in the words of the final feedback:
+// the right form of what they just got wrong, or the goal for which a question comes back.
+function lessonHint({corrected, goal}, language = currentLanguages().supportLanguage) {
+  const p = phrases[language];
+  if (!p) return '';
+  if (corrected) return `${p[4]} „${corrected.trim().replace(/[.!?,;:]+$/u,'')}”.`;
+  return goal ? `${p[5]} ${goal.trim().replace(/[.!?,;:]+$/u,'')}.` : '';
+}
+module.exports = {lessonFeedback, lessonHint};
