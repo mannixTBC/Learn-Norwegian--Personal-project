@@ -63,7 +63,7 @@ export function createConversationService({enabled = false, repository, catalog,
       const scenario = definition(session);
       check(!(scenario.levelCheck&&command.type==='help'&&command.kind!=='translation'),'HELP_UNAVAILABLE');
       // A final level test gets its report, a free conversation with replies its review.
-      check(!report || scenario.levelCheck === true || scenario.kind === 'free' && session.mode === 'free' && session.turnCount > 0, 'UNSUPPORTED_MODE');
+      check(!report || scenario.levelCheck === true || scenario.kind === 'free' && ['free', 'live'].includes(session.mode) && session.turnCount > 0, 'UNSUPPORTED_MODE');
       if (report) check(session.turnCount > 0, 'EMPTY_LEVEL_TEST');
       let lease, begun;
       if (repository.reserve) {
@@ -110,7 +110,7 @@ export function createConversationService({enabled = false, repository, catalog,
         const example = command.type === 'help' && command.kind === 'example';
         if (begun) evaluation = await begun;
         else if (command.type === 'turn' || example || report) {
-          check(session.mode!=='live' && !(example && scenario.kind==='free'),'UNSUPPORTED_MODE');
+          check((session.mode!=='live' || report) && !(example && scenario.kind==='free'),'UNSUPPORTED_MODE');
           check(typeof evaluate === 'function', 'EVALUATOR_UNAVAILABLE');
           const controller = new AbortController(); let timer;
           const task = example ? {task: 'example'} : report ? {task: 'report'} :

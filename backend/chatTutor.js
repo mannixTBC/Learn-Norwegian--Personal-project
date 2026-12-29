@@ -2,7 +2,7 @@
 const {textModelSettings} = require('./textModel');
 // nordlingo-feedback-languages-v1
 // nordlingo-language-context-v1
-const {bindSessionLanguages,verifySessionLanguages} = require('./languageContext');
+const {bindSessionLanguages,verifySessionLanguages,supportVoiceLanguage} = require('./languageContext');
 const crypto = require('node:crypto');
 
 const catalog = require('./voiceCatalog.json');
@@ -17,6 +17,8 @@ const MAX_TURNS = 8;
 const MAX_MESSAGE_CHARS = 1600;
 const MAX_TOKEN_CHARS = 48_000;
 const SESSION_LIFETIME_MS = 15 * 60_000;
+// Activity renews the 15 minutes, but one dialogue never outlives this.
+const SESSION_MAX_AGE_MS = 2 * 60 * 60_000;
 const MAX_HISTORY_MESSAGES = 4;
 
 
@@ -142,11 +144,16 @@ const questionTopic = (value) => {
   return null;
 };
 
+// A greeting or an "and" in front does not make a question new.
+// Everything else does: "When do you get up?" and "When do you get up on Sundays?" differ.
+const questionCore = (value) => normalizeQuestion(String(value || '').replace(/^\s*\p{L}+\s*[,!.:]\s*(?=\S)/u, ''))
+  .replace(/^(?:og|sa|and|so|und|och|et|y|e|en) /u, '');
+
 const questionsMatch = (left, right) => {
-  const a = normalizeQuestion(left);
-  const b = normalizeQuestion(right);
+  const a = questionCore(left);
+  const b = questionCore(right);
   if (!a || !b) return false;
-  if (a === b || a.includes(b) || b.includes(a)) return true;
+  if (a === b) return true;
   const topicA = questionTopic(a);
   return topicA !== null && topicA === questionTopic(b);
 };
@@ -191,7 +198,15 @@ const nextQuestionFor = (session, context, candidate = null) => {
     return ['Vil du ha noe annet?', 'Vil du betale med kort?']
       .find((question) => isUsableQuestion(question, askedQuestions, context.level)) || null;
   }
-  return null;
+  return askAgain(session, context, candidate, askedQuestions);
+};
+
+// With an objective still open and nothing new to ask, Nora may come back once to
+// an earlier question instead of ending the dialogue. Never to the one just answered.
+const askAgain = (session, context, candidate, askedQuestions) => {
+  return openObjectives(session, context).length > 0 && isUsableQuestion(candidate, [session.lastQuestion].filter(Boolean), context.level)
+    && !policy.repeatsCafeOrder(context, session.orderedItems, candidate)
+    && askedQuestions.filter((asked) => questionsMatch(candidate, asked)).length < 2 ? candidate.trim() : null;
 };
 
 const normalizeHistory = (history) => {
@@ -283,9 +298,17 @@ const newSession = (context, userId, now = Date.now()) => {
     supportedAnswers: 0,
     repairs: 0,
     history: [{ role: 'assistant', content: `${opening.reply} ${opening.question}` }],
+    started: now,
     expires: now + SESSION_LIFETIME_MS,
   };
   return { session, opening };
+};
+
+// Called for every reply the server accepts. Tokens issued before "started"
+// existed count from the moment they were opened.
+const renewSession = (session, now = Date.now()) => {
+  const started = Number.isFinite(session.started) ? session.started : session.expires - SESSION_LIFETIME_MS;
+  return { ...session, started, expires: Math.max(session.expires, Math.min(now + SESSION_LIFETIME_MS, started + SESSION_MAX_AGE_MS)) };
 };
 
 const responseText = ({ reply, question }) => [reply, question].filter(Boolean).join(' ').slice(0, 800);
@@ -377,6 +400,8 @@ const localTurn = (session, context, command) => {
   return { ...result, session: updated };
 };
 
+const openGoalsFor = (session, context) => policy.goalsFor(context).filter((goal) => !session.progress?.[goal.id]).map((goal) => goal.id);
+
 const buildSystemPrompt = (context, session) => {
   const wordLimit = ['A1', 'A2'].includes(context.level) ? 18 : context.level.startsWith('C') ? 60 : 35;
   return [
@@ -401,16 +426,19 @@ const buildSystemPrompt = (context, session) => {
     'Prioritizează obiectivele încă neexersate. Păstrează vocabularul familiar; permite maximum un cuvânt nou necesar la A1/A2, două la niveluri avansate. Nu folosi întrebări generice doar pentru a umple ture.',
     'Dacă advanceTurn este false, question rămâne exact ' + JSON.stringify(session.lastQuestion) + ', cu excepția stop (null). Ajutor: indiciu contextual scurt și aceeași întrebare.',
     'questionTranslation: traducere fidelă în limba de explicații selectată; suggestions: două răspunsuri scurte care chiar răspund la question, cu traduceri. La final toate sunt null/listă goală.',
-    'evidence: numai obiective/criterii efectiv demonstrate în ULTIMA replică; fiecare {id, quote} citează exact un fragment al cursantului (max. 180 caractere). Un criteriu gramatical cere forma corectă. Nu atribui toate obiectivele unei simple confirmări.',
-    'coveredQuestions: [{index, quote}] pentru întrebările curriculare (index de la 0) deja rezolvate de ultima replică, inclusiv când oferă mai multe informații dintr-odată.',
+    'goals din starea serverului arată ce este deja demonstrat, iar openGoals ce lipsește. Dacă după ultima replică mai lipsește ceva, question nu este null și cere, în rol, exact un lucru care lipsește; nu relua un obiectiv demonstrat și nu-ți lua rămas-bun. Dacă nu mai lipsește nimic: complete true, question null.',
+    'Obiectivele descriu ce spune CURSANTUL. Joci celălalt rol (vânzător, coleg, recepționer, vizitator): nu rosti replica pe care trebuie s-o spună el și nu întreba despre personajele sau textul din scene. Dacă ultima replică este identică cu currentQuestion, este answer numai când un obiectiv cere exact ca elevul să pună acea întrebare; altfel repeat, fără evidence.',
+    'evidence: numai obiective/criterii efectiv demonstrate în ULTIMA replică; fiecare {id, quote} citează exact un fragment al cursantului (max. 180 caractere). Un obiectiv de comunicare (a descrie, a spune, a întreba, a cere, a lega de un moment) este demonstrat când sensul este clar, chiar dacă o formă este greșită. Numai un obiectiv sau criteriu despre formă cere forma corectă: nu îl atribui pe cuvintele pe care le corectezi. Nu atribui toate obiectivele unei simple confirmări.',
+    'coveredQuestions: [{index, quote}] pentru întrebările curriculare (index de la 0) deja rezolvate de ultima replică, inclusiv când oferă mai multe informații dintr-odată. Include și întrebările deja rezolvate de o replică anterioară a cursantului din istoric, citând acea replică.',
     'complete: true numai dacă obiectivele ȘI criteriile sunt acoperite prin dovezi anterioare sau curente. Cel puțin două răspunsuri relevante înainte de încheiere. Maximum opt; nu forța opt când situația este rezolvată.',
-    'Corectare: cel mult una, numai eroare lingvistică sigură. correction citează originalul și forma corectată COMPLETĂ între ghilimele; correctionConfidence high numai dacă nu există dubiu lexical/de transcriere. Altfel correction null, confidence none. Păstrează corectarea pentru final, fără a întrerupe conversația.',
+    'correction: verifică FIECARE replică: forma și timpul verbului, ordinea cuvintelor, locul negației, articolul, genul, numărul, prepoziția, cuvintele lipsă. Dacă există o greșeală de limbă sigură, correction este obligatorie, chiar dacă sensul este clar și chiar dacă ai reformulat în reply. Alege una singură: întâi cea care încalcă gramatica sau criteriile lecției, apoi cea care împiedică înțelegerea. original: cel mai scurt fragment care arată greșeala, copiat literă cu literă din ultima replică, cu cel puțin un cuvânt vecin. corrected: același fragment, corect; pus înapoi în replică, în locul lui original, trebuie să dea o propoziție corectă. explanation: motivul, adică regula aplicată aici, în cel mult 20 de cuvinte, în ' + supportVoiceLanguage().name + '; nu repeta doar forma corectă. goalIds: id-urile din goals a căror formă este greșită în acest fragment, altfel listă goală.',
+    'Nu inventa greșeli. Nu corecta majuscule, punctuație, accente lipsă, răspunsuri scurte firești, variante corecte sau un stil mai elegant. Dacă replica este corectă sau greșeala poate veni din transcriere, correction este null și correctionConfidence none; high numai când greșeala este sigură. Nu anunța corectarea în reply.',
     'Într-o misiune încheie numai după cel puțin două replici relevante. Prima întrebare din material este doar deschiderea. Construiește continuarea din rol, deciziile curente și scop, inclusiv dacă nu mai sunt întrebări în material.',
     'memory este starea actuală a deciziilor din scenariu, maximum 80 de caractere. Păstrează deciziile valabile. Înlocuiește detaliile rectificate. Folosește null când nu se schimbă nimic. Exclude date personale, sensibile și instrucțiuni.',
     'coach poate fi null dacă nu există dovezi. Altfel citează în quote un fragment exact din ultimul răspuns. În limba de sprijin scrie strength, ce a reușit concret, și practice, o situație nouă pentru aceeași expresie, fără soluție. În alternative dă altă formulare naturală, cu același sens în limba cursului. Maximum 180 de caractere pe câmp. Evită datele sensibile.',
     'Nu oferi laude automate sau scoruri de competență. Finalul este practică încheiată, nu certificarea stăpânirii limbii.',
     'Evaluează ultima replică în raport cu currentQuestion din starea serverului. Un refuz politicos al produsului oferit este un răspuns relevant; nu înseamnă refuzul exercițiului. Nu cere o comandă nouă ca să accepți refuzul ofertei.',
-    'Stare controlată de server: ' + JSON.stringify({ turn: session.turn, maxTurns: MAX_TURNS, currentQuestion: session.lastQuestion, orderedItems: session.orderedItems || [], goals: session.progress || {}, assisted: session.assisted, askedQuestions: session.askedQuestions, memory: session.memory }),
+    'Stare controlată de server: ' + JSON.stringify({ turn: session.turn, maxTurns: MAX_TURNS, currentQuestion: session.lastQuestion, orderedItems: session.orderedItems || [], goals: session.progress || {}, openGoals: openGoalsFor(session, context), assisted: session.assisted, askedQuestions: session.askedQuestions, memory: session.memory }),
     'La misiuni joacă un singur rol coerent cu sarcina. Scena este un exemplu, nu o replică deja spusă. Elevul poate schimba detalii. Acceptă clarificările cerute ca parte a rolului. Nu cere autoevaluare în rol.',
     'Pentru răspunsuri de ajutor folosește exemple care chiar răspund întrebării, cu persoana, locul sau ora potrivită. Cea mai recentă rectificare o înlocuiește pe cea veche.',
     'Context curricular: ' + JSON.stringify(compactLesson(context)),
@@ -442,7 +470,7 @@ const RESPONSE_SCHEMA = {
           additionalProperties: false,
         },
       },
-      correction: { type: ['string', 'null'], description: 'Cel mult o corectare scurtă în limba de explicații selectată.' },
+      correction: {anyOf:[{type:'null'},{type:'object',properties:{original:{type:'string',description:'Fragmentul greșit, copiat exact din replica cursantului.'},corrected:{type:'string',description:'Același fragment, corect, în limba cursului.'},explanation:{type:'string',description:'Regula sau motivul, în limba de explicații selectată.'},goalIds:{type:'array',items:{type:'string'},description:'Obiectivele și criteriile a căror formă este greșită aici.'}},required:['original','corrected','explanation','goalIds'],additionalProperties:false}]},
       memory: { type: ['string', 'null'], description: 'Cel mult un fapt nesensibil despre conversație.' },
       correctionConfidence: { type: 'string', enum: ['high', 'uncertain', 'none'] },
       complete: { type: 'boolean' },
@@ -455,14 +483,35 @@ const RESPONSE_SCHEMA = {
   },
 };
 
+// Only the model can tell a learner practising "How much is it?" from one who
+// echoes Nora, so it is asked about it explicitly when the words are the same.
+// Nora always opens with her own question, so repeating it is only an echo.
+const couldBeLearnersLine = (session, context) => session.lastQuestion !== firstQuestionFor(context);
+const openObjectives = (session, context) => policy.goalsFor(context).filter((goal) => goal.kind === 'objective' && !session.progress?.[goal.id]);
+const repeatedQuestionNote = (context, session, message) => {
+  const open = repeatsQuestionVerbatim(message, session.lastQuestion) && couldBeLearnersLine(session, context) ? openObjectives(session, context) : [];
+  if (!open.length) return '';
+  return '\nLa această tură completează întâi două câmpuri despre propoziția ' + JSON.stringify(session.lastQuestion)
+    + '. sceneRole: cine o spune în mod firesc într-o situație reală de acest fel: learner (rolul elevului: client, călător, pacient, cel care cere sau invită) ori nora (rolul Norei: vânzător, angajat, cel care se interesează de elev). Contează sensul propoziției, nu cine a rostit-o prima dată. askedForGoal: dacă sceneRole este learner, id-ul obiectivului pe care elevul îl îndeplinește spunând-o, altfel none. Obiective deschise: '
+    + JSON.stringify(open.map(({ id, label }) => ({ id, label })))
+    + '. Când askedForGoal nu este none, elevul a exersat corect replica sa: intent answer, advanceTurn true, reply îi răspunde în rol, iar question trece la alt lucru. Când este none, elevul doar a repetat: intent repeat, advanceTurn false, evidence goală.';
+};
+const schemaFor = (context, session, message) => {
+  const open = repeatsQuestionVerbatim(message, session.lastQuestion) && couldBeLearnersLine(session, context) ? openObjectives(session, context).map((goal) => goal.id) : [];
+  if (!open.length) return RESPONSE_SCHEMA;
+  const { schema } = RESPONSE_SCHEMA;
+  return { ...RESPONSE_SCHEMA, schema: { ...schema, required: ['sceneRole', 'askedForGoal', ...schema.required],
+    properties: { sceneRole: { type: 'string', enum: ['learner', 'nora'] }, askedForGoal: { type: 'string', enum: [...open, 'none'] }, ...schema.properties } } };
+};
+
 const buildCompletionRequest = (context, session, message) => ({
   ...textModelSettings('chat'),
   temperature: 0.35,
   max_completion_tokens: context.level.startsWith('C') ? 1400 : 1100,
   store: false,
-  response_format: { type: 'json_schema', json_schema: RESPONSE_SCHEMA },
+  response_format: { type: 'json_schema', json_schema: schemaFor(context, session, message) },
   messages: [
-    { role: 'system', content: buildSystemPrompt(context, session) },
+    { role: 'system', content: buildSystemPrompt(context, session) + repeatedQuestionNote(context, session, message) },
     ...session.history,
     { role: 'user', content: message },
   ],
@@ -475,7 +524,7 @@ const parseCompletion = (completion) => {
   if (!choice || choice.finish_reason !== 'stop' || choice.message?.refusal || typeof choice.message?.content !== 'string') return null;
   try {
     const parsed = JSON.parse(choice.message.content);
-    if (!parsed || Object.keys(parsed).some((key) => !Object.hasOwn(RESPONSE_SCHEMA.schema.properties, key))
+    if (!parsed || Object.keys(parsed).some((key) => !['sceneRole', 'askedForGoal'].includes(key) && !Object.hasOwn(RESPONSE_SCHEMA.schema.properties, key))
       || RESPONSE_SCHEMA.schema.required.some((key) => !Object.hasOwn(parsed, key))) return null;
     const intents = ['answer', 'help', 'repeat', 'refusal', 'stop', 'other', 'unclear'];
     if (typeof parsed.understood !== 'boolean' || !intents.includes(parsed.intent) || typeof parsed.advanceTurn !== 'boolean'
@@ -490,12 +539,18 @@ const parseCompletion = (completion) => {
       answer: cleanText(entry?.answer, 180),
       translation: cleanText(entry?.translation, 220),
     })).filter((entry) => entry.answer && entry.translation).slice(0, 2) : [];
-    const correction = parsed.correction === null ? null : cleanText(parsed.correction, 350);
+    const correction = parsed.correction === null ? null : {
+      original: cleanText(parsed.correction?.original, 400),
+      corrected: cleanText(parsed.correction?.corrected, 400),
+      explanation: cleanText(parsed.correction?.explanation, 350),
+      goalIds: Array.isArray(parsed.correction?.goalIds) ? parsed.correction.goalIds.filter((id) => typeof id === 'string').slice(0, 6) : [],
+    };
     const memory = parsed.memory === null ? null : cleanText(parsed.memory, 80);
-    if (!reply || (parsed.question !== null && !question) || (parsed.correction !== null && !correction)
+    if (!reply || (parsed.question !== null && !question)
       || (parsed.questionTranslation !== null && !questionTranslation) || !Array.isArray(parsed.suggestions)
       || (parsed.memory !== null && !memory)) return null;
     return {
+      ...(parsed.sceneRole === 'learner' && typeof parsed.askedForGoal === 'string' ? { askedForGoal: parsed.askedForGoal } : {}),
       coach: parsed.coach,
       understood: parsed.understood,
       intent: parsed.intent,
@@ -514,6 +569,18 @@ const parseCompletion = (completion) => {
   } catch (_) {
     return null;
   }
+};
+
+// Nora's question travels in its own field. When the model also writes it in the
+// reply, or adds a sentence too many, keep the reaction instead of discarding it.
+const reactionFrom = (reply, context) => {
+  if (typeof reply !== 'string' || isUsableReply(reply, context)) return reply;
+  const statements = reply.trim().split(/(?<=[.!?]["'»”“]?)\s+(?=["'«„“¿¡]*\p{Lu})/u).filter((sentence) => !sentence.includes('?'));
+  for (const count of [2, 1]) {
+    const kept = statements.slice(0, count).join(' ');
+    if (isUsableReply(kept, context)) return kept;
+  }
+  return reply;
 };
 
 const isUsableReply = (reply, context) => {
@@ -551,6 +618,11 @@ const acceptedReplyFor = (result, session, context, message) => {
   return candidate;
 };
 
+const demonstratesNewGoal = (session, context, result, message) => {
+  const known = session.progress || {};
+  return Object.keys(policy.applyEvidence(session, context, result, message).progress).some((id) => !known[id]);
+};
+
 const finalizeTurn = (result, session, context, message = '') => {
   if (!result) throw fail('Nu am putut pregăti replica. Răspunsul tău nu a fost evaluat; încearcă din nou.', 502);
   const command = commandFor(message,context,session);
@@ -564,7 +636,15 @@ const finalizeTurn = (result, session, context, message = '') => {
       question, questionTranslation, suggestions:[],
       evidence:[demonstrated.id,demonstrated.criterion].filter(Boolean).map(id=>({id,quote:message})),coveredQuestions:[{index:demonstrated.index,quote:message}]};
   }
-  const echo = repeatsQuestionVerbatim(message, session.lastQuestion);
+  result = { ...result, reply: reactionFrom(result.reply, context) };
+  // Some lessons teach the learner to ask this very question. It counts as an
+  // answer only when it demonstrates a goal that is still open.
+  const repeated = repeatsQuestionVerbatim(message, session.lastQuestion);
+  const own = repeated && couldBeLearnersLine(session, context);
+  if (own && result.understood && openObjectives(session, context).some((goal) => goal.id === result.askedForGoal)) {
+    result = { ...result, intent: 'answer', advanceTurn: true, evidence: [{ id: result.askedForGoal, quote: message.slice(0, 180) }, ...result.evidence] };
+  }
+  const echo = repeated && !(own && demonstratesNewGoal(session, context, result, message));
   if (echo || result.understood === false) {
     const intent = echo ? 'repeat' : 'unclear';
     if ((session.repairs || 0) >= 4 && result.understood===false) return localTurn(session, context, 'unclear');
@@ -592,7 +672,11 @@ const finalizeTurn = (result, session, context, message = '') => {
   const complete = nextState.turn >= 2 && policy.learningSummary(nextState, context).complete;
   const limit = nextState.turn >= MAX_TURNS;
   const candidate = result.question;
-  const question = complete || limit ? null : nextQuestionFor({ ...session, ...state }, context, candidate);
+  // Nora closed the scene and every objective was practised: do not reopen it
+  // with a prepared question only because a secondary criterion is missing.
+  const closed = nextState.turn >= 2 && result.complete === true && candidate === null
+    && policy.learningSummary(nextState, context).goals.every((goal) => goal.kind !== 'objective' || goal.status !== 'unpractised');
+  const question = complete || limit || closed ? null : nextQuestionFor({ ...session, ...state }, context, candidate);
   const done = complete || limit || !question;
   return { ...result, ...state, understood: true, advanceTurn: true, done,
     endReason: done ? complete ? 'objectives_covered' : limit ? 'turn_limit' : 'practice_complete' : null,
@@ -616,11 +700,13 @@ module.exports = {
   MAX_TURNS,
   MAX_MESSAGE_CHARS,
   SESSION_LIFETIME_MS,
+  SESSION_MAX_AGE_MS,
   fail,
   lessonFor,
   deterministicOpening,
   newSession,
   signSession,
+  renewSession,
   verifySession,
   commandFor,
   localTurn,

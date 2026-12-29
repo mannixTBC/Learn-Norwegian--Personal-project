@@ -359,7 +359,7 @@ test('a split turn asks for the reply alone, reviews the message beside it and s
    const name=request.response_format.json_schema.name;calls.push({name,request});
    if(name==='conversation_v2_notes'){
     if(mode==='review fails')return Promise.reject(Error('provider'));
-    return Promise.resolve(answer({coach:null,languageNotes:[{messageId:request.messages[1].content.match(/user:[0-9a-f-]+/)[0],quote:'Hva slags språk',suggestion:'Hvilket språk',explanation:'Explicație.'}],remember:[],levelNote:''}));
+    return Promise.resolve(answer({coach:null,languageNotes:[{messageId:request.messages[1].content.match(/user:[0-9a-f-]+/)[0],quote:'Hva slags språk',suggestion:'Hvilket språk',explanation:'Aici se folosește „hvilket”, pentru că substantivul este neutru.'}],remember:[],levelNote:''}));
    }
    return (async function*(){
     yield {choices:[{delta:{content:'{"reply":"Jeg lærer norsk. Det er gøy.'}}]};

@@ -36,7 +36,7 @@ for(const pair of catalog.releasedPairs)test('144 lesson openings and signed mis
    assert.ok(opening.suggestions.every(s=>s.answer.trim()&&s.translation.trim()&&!s.answer.includes('_')),uid);
    if(level==='A1'&&[1,4,7,9,21,22,24].includes(lessonId)){
      assert.equal(opening.suggestions.length,2,pair+' '+lessonId);
-     if(lessonId===7||lessonId===21){
+     if(lessonId===7){
        const name=opening.suggestions[1].answer;
        assert.ok(context.lesson.dialogue.some(line=>line[1].includes(name)));
        assert.ok(opening.suggestions[0].answer.includes(name)&&opening.suggestions[0].translation.includes(name));
@@ -280,7 +280,7 @@ test('grounded coaching survives signed resume, old decision disappears, invente
  let {session}=tutor.newSession(ctx,'synthetic');
  const line='Jeg vil flytte avtalen til lørdag.';
  const data={understood:true,intent:'answer',advanceTurn:true,question:'Passer lørdag klokka to?',questionTranslation:'E bine sâmbătă la două?',
-   reply:'Det kan vi gjøre.',memory:'lørdag',correctionConfidence:'high',correction:'„Jeg går” → „Jeg gikk”',
+   reply:'Det kan vi gjøre.',memory:'lørdag',correctionConfidence:'high',correction:{original:'Jeg går',corrected:'Jeg gikk',explanation:'Trecutul verbului „å gå” este neregulat.',goalIds:[]},
    coach:{quote:'flytte avtalen',strength:'Ai cerut mutarea programării.',alternative:'endre tidspunktet',practice:'Mută o întâlnire de dimineață.'}};
  session.memory=['fredag'];
  const response=tutor.finalizeTurn(data,session,ctx,line);

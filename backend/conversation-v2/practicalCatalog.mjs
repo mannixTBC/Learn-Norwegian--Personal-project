@@ -52,12 +52,18 @@ const decline={
  uk:'Можна також ввічливо відмовитися, пояснити причину й запропонувати реальний наступний крок.',
  ar:'يمكنك أيضًا أن ترفض بأدب وتوضح السبب وتقترح خطوة تالية واقعية.',
 };
+// As the client, Nora knows what she wants; what the team can deliver is the learner's part.
+const clientScope={
+ reference:'You want all three features by Friday. Search is essential for your daily work; the redesign is only desirable and the export can wait, but say so only when the learner asks about your priorities. Initially insist on all three. Accept one feature by Friday if the learner explains the limit. Accept a Monday review to plan the deferred work; no further delivery date is confirmed.',
+ complication:'You want all three features by Friday. You first claim the visual redesign is essential because of a board meeting. When the learner asks what users need, admit that search is essential for daily work and that the board only needs a written description of the redesign plan. Accept search by Friday and the export later. Accept a Monday review to plan the deferred work; no further delivery date is confirmed.',
+};
+const asClient=v=>({...v,facts:v.facts.map(f=>({...f,text:clientScope[v.id]+(f.text.match(/ Address the learner (?:in)?formally with .+ throughout\.$/)?.[0]||'')}))});
 function decisions(s){
  const reversed=['v2-client-scope','v2-cleaning-scope'].includes(s.familyId);
  const choice=['v2-shift-swap','v2-hotel-booking-change','v2-desk-pickup','v2-repair-visit-access'].includes(s.familyId);
  if(!choice&&!reversed)return s;
  const last=s.criteria.at(-1).id;
- return {...s,version:s.version+1,...(reversed?{interaction:'reversed'}:{}),
+ return {...s,version:s.version+1,...(reversed?{interaction:'reversed'}:{}),...(s.familyId==='v2-client-scope'?{variants:s.variants.map(asClient)}:{}),
    ...(choice?{criteria:s.criteria.map(c=>c.id===last?{...c,meaning:c.meaning+' Alternatively, politely decline an actual offer with a reason and a feasible next step. No agreement is required for this resolution.'}:c),
     locales:Object.fromEntries(Object.entries(s.locales).map(([lang,l])=>[lang,{...l,
       criteria:{...l.criteria,[last]:l.criteria[last]+' '+decline[lang]}}]))}:{})};

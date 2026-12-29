@@ -20,3 +20,17 @@ export function hobbyPreference(value){
 export function safeProfile(value){
  return languageProfiles.includes(value)?value:'';
 }
+// The kinds of mistake that may be remembered from one conversation to the next, each
+// with how often it was made. Only these words are kept: never what the learner wrote,
+// nor its corrected form, which can hold names, places or other personal details.
+// Only kinds for which Nora can give an occasion (revisit.mjs) are worth keeping.
+export const errorKinds=['main_clause_word_order','past_tense','perfect_auxiliary'];
+export function readPatterns(value,now,maxAge){
+ const kept=new Map();
+ for(const row of (Array.isArray(value)?value:[]).slice(0,50)){
+  if(!errorKinds.includes(row?.kind)||!Number.isInteger(row.count)||row.count<0||row.count>9)continue;
+  if(!Number.isSafeInteger(row.updatedAt)||row.updatedAt>now||now-row.updatedAt>=maxAge)continue;
+  if(!(kept.get(row.kind)?.updatedAt>=row.updatedAt))kept.set(row.kind,{kind:row.kind,count:row.count,updatedAt:row.updatedAt});
+ }
+ return [...kept.values()];
+}

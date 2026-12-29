@@ -2,7 +2,31 @@
 // learner's immediate response. The model judges meaning, the server checks
 // provenance, chronology, minimal substance and the number of turns.
 const words=s=>s.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[];
-export const assent=s=>/^(?:ja|javisst|yes|yeah|ok(?:ay)?|oui|sí|si|sim|certo|sure|greit|absolutt|da|ja (?:takk|tak|tack|danke|graag|gjerne|gerne|gern|gärna|bitte)|yes (?:please|thanks|thank you|sure|of course)|of course|oui (?:merci|volontiers|bien sûr)|s[ií] (?:gracias|por favor|claro|grazie|volentieri)|sì(?: grazie| volentieri)?|va bene|sim (?:obrigad[oa]|por favor|claro))$/u.test(words(s).join(' '));
+// Agreement in the ten course languages, as whole phrases in the form words() gives them.
+// An answer made only of these says yes and nothing else, in any combination and order.
+const agreements=`ok|okay|okei|okej|okey|oké|da
+ja|jo|jada|jepp|javisst|greit|absolutt|selvfølgelig|klart|perfekt|enig|jeg er enig|det er greit|helt greit|den er grei|det passer|det passer meg|passer|det er bra|det er fint|det høres bra ut|det høres fint ut|det høres greit ut|høres bra ut|det stemmer|ingen problem|det er i orden|i orden
+jep|aftale|det er en aftale|helt sikkert|det lyder godt|det lyder fint|det er godt|det passer mig|det er fint med mig|jeg er enig|intet problem
+visst|absolut|självklart|överens|det låter bra|låter bra|det är bra|det passar|det passar mig|det stämmer|jag håller med|inga problem|det blir bra
+jawohl|genau|gern|gerne|prima|super|einverstanden|klar|alles klar|in ordnung|das ist in ordnung|passt|das passt|das passt mir|klingt gut|das klingt gut|das ist gut|abgemacht|natürlich|selbstverständlich|stimmt|das stimmt|das geht|geht klar|kein problem
+oui|ouais|d accord|je suis d accord|bien sûr|parfait|c est parfait|ça marche|c est bon|ça me va|ça me convient|entendu|volontiers|très bien|exactement|pas de problème|avec plaisir
+sí|si|vale|de acuerdo|estoy de acuerdo|claro|claro que sí|perfecto|está bien|me parece bien|muy bien|por supuesto|genial|exacto|me viene bien|sin problema
+sim|certo|tudo bem|está bem|tá bem|está bom|tá bom|pode ser|combinado|perfeito|com certeza|concordo|de acordo|ótimo|beleza|exato|sem problema|parece bom
+sì|va bene|va benissimo|mi va bene|d accordo|sono d accordo|perfetto|certamente|volentieri|benissimo|esatto|ottimo|nessun problema|mi sembra bene
+jawel|akkoord|ik ga akkoord|is goed|dat is goed|dat is prima|dat past|dat past mij|klinkt goed|dat klinkt goed|graag|natuurlijk|perfect|in orde|dat is in orde|afgesproken|zeker|precies|klopt|dat klopt|geen probleem
+yes|yeah|yep|sure|of course|sounds good|that sounds good|that s fine|that is fine|that s good|that works|works for me|agreed|i agree|alright|all right|absolutely|exactly|certainly|great|deal|that s right|no problem`.split(/[|\n]/);
+// These accompany a yes. Alone they may also answer another question, such as how you are.
+const courtesies=`takk|tusen takk|tak|mange tak|tack|tack så mycket|danke|vielen dank|bitte|thanks|thank you|please|merci|merci beaucoup|s il vous plaît|s il te plaît|gracias|muchas gracias|por favor|grazie|grazie mille|per favore|obrigado|obrigada|muito obrigado|muito obrigada|dank je|dank u|dank je wel|dank u wel|bedankt|alstublieft|alsjeblieft
+gjerne|gärna|bra|fint|godt|gut|bien|bene|bem|goed|good|fine|det går bra|det går fint|veldig bra|sehr gut|very good|heel goed|molto bene|muito bem
+så|da|dann|also|then|so|alors|entonces|allora|então|dan|for meg|for mig|för mig|für mich|mir|pour moi|para mí|per me|para mim|voor mij|for me`.split(/[|\n]/);
+const longest=list=>list.slice().sort((a,b)=>b.length-a.length).join('|');
+const onlyAgreement=new RegExp('^(?:(?:'+longest([...agreements,...courtesies])+')(?: |$))+$','u');
+const someAgreement=new RegExp('(?:^| )(?:'+longest(agreements)+')(?: |$)','u');
+const phrase=s=>words(s.normalize('NFC')).slice(0,13).join(' ');
+// Says yes and nothing else. bareAgreement also takes a lone "fine" or "thanks", which
+// adds nothing to a plan either.
+export const assent=s=>onlyAgreement.test(phrase(s))&&someAgreement.test(phrase(s));
+export const bareAgreement=s=>onlyAgreement.test(phrase(s));
 function grounded(messages,ref,role){
   if(typeof ref?.quote!=='string'||ref.quote.length>600||!ref.quote.trim())return -1;
   return messages.findIndex(m=>m.role===role&&m.id===ref.messageId&&m.text.includes(ref.quote.trim()));
@@ -14,6 +38,20 @@ export function exchangeProof(messages,pair){
      words(messages[i].text).join(' ')===words(messages[j].text).join(' '))return null;
   return {partner:{messageId:messages[i].id,quote:pair.partner.quote.trim()},
     learner:{messageId:messages[j].id,quote:pair.learner.quote.trim()}};
+}
+// A met goal that can only be reached by responding to Nora (levelChecks.mjs, reacts)
+// proves the exchange as well, when the model leaves it out or misquotes it. A single
+// message that covers most goals at once is a monologue, not a reaction.
+export function goalExchange(messages,rows,reactionGoals=[]){
+  const met=rows.filter(row=>row.status==='met');
+  for(const row of met.filter(row=>reactionGoals.includes(row.id)))for(const learner of row.evidence){
+    const partner=messages[messages.findIndex(m=>m.id===learner.messageId)-1];
+    if(!partner||met.filter(other=>other.evidence.some(ref=>ref.messageId===learner.messageId)).length>3)continue;
+    const cited=row.context.find(ref=>ref.messageId===partner.id);
+    const proof=exchangeProof(messages,{partner:cited||{messageId:partner.id,quote:partner.text.slice(0,600)},learner});
+    if(proof)return proof;
+  }
+  return null;
 }
 export const interactionReady=(messages,proof)=>messages.filter(m=>m.role==='user').length>=3&&!!exchangeProof(messages,proof);
 

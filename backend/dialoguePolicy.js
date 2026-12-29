@@ -1,5 +1,6 @@
 // nordlingo-feedback-languages-v1
 const normalize = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('nb-NO').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+const lessonCorrection = require('./lessonCorrection.cjs');
 const containsQuote = (message, quote) => {
   const source = normalize(message);
   const fragment = normalize(quote);
@@ -59,36 +60,34 @@ const contextualSupport = (context, question) => {
 };
 
 const applyEvidence = (session, context, result, message) => {
-  const known = new Set(goalsFor(context).map((goal) => goal.id));
+  const known = new Map(goalsFor(context).map((goal) => [goal.id, goal]));
+  const correction = correctionFor(result, message);
   const progress = { ...(session.progress || {}) };
   const coveredQuestions = new Set(session.coveredQuestions || []);
+  // A question may turn out to be settled by an answer given a turn or two earlier.
+  const said = [message, ...(session.history || []).filter((entry) => entry.role === 'user').map((entry) => entry.content)];
   if (result.understood && result.advanceTurn && ['answer', 'refusal'].includes(result.intent)) {
     for (const item of (result.evidence || []).slice(0, 6)) {
-      if (!known.has(item?.id) || typeof item.quote !== 'string' || item.quote.length > 180 || sensitive(item.quote) || !containsQuote(message, item.quote)) continue;
+      if (!known.has(item?.id) || typeof item.quote !== 'string' || item.quote.length > 180 || sensitive(item.quote) || !containsQuote(message, item.quote)
+        || lessonCorrection.spoilsGoal(correction, known.get(item.id), item.quote, message)) continue;
       const status = session.assisted ? 'supported' : 'independent';
       if (progress[item.id]?.status === 'independent') continue;
       progress[item.id] = { status, quote: item.quote.trim() };
     }
     for (const item of (result.coveredQuestions || []).slice(0, 3)) {
       if (Number.isInteger(item?.index) && item.index >= 0 && item.index < context.lesson.conversationPrompts.length
-        && typeof item.quote === 'string' && item.quote.length <= 180 && containsQuote(message, item.quote)) coveredQuestions.add(item.index);
+        && typeof item.quote === 'string' && item.quote.length <= 180 && said.some((text) => containsQuote(text, item.quote))) coveredQuestions.add(item.index);
     }
   }
   return { progress, coveredQuestions: [...coveredQuestions] };
 };
 
-const correctionCandidate = (result, message) => {
+const correctionFor = (result, message) => {
   if (!result?.understood || !result.advanceTurn || !['answer', 'refusal'].includes(result.intent)
-    || result.correctionConfidence !== 'high' || typeof result.correction !== 'string') return null;
-  const quoted = [...result.correction.matchAll(/[«„“"]([^»”"]+)[»”"]/gu)].map((match) => match[1].trim());
-  if (quoted.length < 2) return null;
-  const original = quoted[0];
-  const corrected = quoted.at(-1);
-  if (!containsQuote(message, original) || normalize(corrected).split(' ').length < 2
-    || !message.includes(original) || normalize(original) === normalize(corrected) || original.length > 180 || corrected.length > 180
-    || sensitive(original) || sensitive(corrected)) return null;
-  return { original, corrected, explanation: result.correction.slice(0, 350) };
+    || result.correctionConfidence !== 'high') return null;
+  return lessonCorrection.correctionFor(result.correction, message, sensitive);
 };
+const correctionCandidate = (result, message) => correctionFor(result, message)?.note || null;
 
 const learningSummary = (session, context) => {
   const goals = goalsFor(context).map((goal) => ({ ...goal, status: session.progress?.[goal.id]?.status || 'unpractised' }));

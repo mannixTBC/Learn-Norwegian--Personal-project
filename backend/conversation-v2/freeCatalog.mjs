@@ -43,9 +43,15 @@ function starts(lang,level){
  return {A1:[topic,hobby,meal,day,weekend],A2:[day,weekend,yesterday,hobby,meal],B1:[recent,easier,weekend,day,yesterday],
    B2:[change,easier,recent,story,topic],C1:[change,silence,easier,precision,story],C2:[silence,precision,story,change,recent]}[level];
 }
+// Opening questions whose natural answer needs a structure the learner keeps missing.
+function practises(lang,level){
+ const list=starts(lang,level),[,,,meal,weekend]=freeOpenings[lang],[recent]=prompts[lang],[yesterday]=extra[lang];
+ const wanted={past_tense:[yesterday,meal,recent],perfect_auxiliary:[yesterday],main_clause_word_order:[yesterday,weekend]};
+ return Object.fromEntries(Object.entries(wanted).map(([kind,all])=>[kind,all.filter(line=>list.includes(line))]).filter(([,all])=>all.length));
+}
 export const freeConversations = Object.keys(learningLanguages).flatMap(learningLanguage=>['A1','A2','B1','B2','C1','C2'].map(level=>({
  schemaVersion:2,id:`free-${learningLanguage==='nb'?'':learningLanguage+'-'}${level.toLowerCase()}`,familyId:'free',kind:'free',version:1,
  learningLanguage,level,maxTurns:30,states:['discussion'],initialState:'discussion',criteria:[],transitions:[],
- variants:[{id:'reference',opening:starts(learningLanguage,level)[0],openings:starts(learningLanguage,level),facts:[]}],
+ variants:[{id:'reference',opening:starts(learningLanguage,level)[0],openings:starts(learningLanguage,level),practises:practises(learningLanguage,level),facts:[]}],
  locales:Object.fromEntries(Object.entries(freeLocales).filter(([support])=>supportedPair(learningLanguage,support)).map(([support,[title,brief,learnerRole]])=>[support,{title,brief,learnerRole,partnerRole:'Nora',hint:brief,criteria:{}}])),
 })));

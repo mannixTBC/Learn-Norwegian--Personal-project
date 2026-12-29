@@ -6,6 +6,8 @@
 // partner: indexes of goals that accept a concrete proposal from Nora (the
 // evaluator's requiresPartnerContext); questions, replies to objections and
 // learner proposals stay off it, or correct answers could be refused.
+// reacts: indexes of goals that can only be met by responding to something Nora has
+// just said; meeting one also proves the learner reacted to new information.
 import {learningLanguages,supportLanguages,supportedPair} from './languages.mjs';
 import {lifeMoney} from './practicalLife1.mjs';
 import {levelOpenings,levelLocales} from './levelChecksText.mjs';
@@ -19,7 +21,7 @@ const address={de:['Sie','du'],fr:['vous','tu'],nl:['u','je'],it:['Lei','tu'],es
 const register=(task,language)=>{const forms=address[language];return forms?` Address the learner ${task.register==='formal'?'formally':'informally'} with ${forms[task.register==='formal'?0:1]} throughout.`:'';};
 
 export const levelCheckTasks=[
- {level:'A1',maxTurns:18,register:'informal',topics:['community'],paths:['studies'],partner:[5],
+ {level:'A1',maxTurns:18,register:'informal',topics:['community'],paths:['studies'],partner:[5],reacts:[5],
   prices:{coffee:{EUR:3,NOK:40,SEK:40,DKK:30},tea:{EUR:3,NOK:35,SEK:35,DKK:25},sandwich:{EUR:6,NOK:60,SEK:65,DKK:45}},
   goals:[
    'Introduce yourself: your name and where you come from or where you live.',
@@ -33,7 +35,7 @@ export const levelCheckTasks=[
   details:{reference:{place:'the library (it is in the centre: bus number two, then left at the school)',free:'on Saturday at eleven or on Sunday at four'},
    'variant-b':{place:'the swimming pool (tram number four, then right at the church)',free:'on Friday at six or on Sunday at ten'},
    'variant-c':{place:'the park (walk straight on for ten minutes, then left at the supermarket)',free:'on Thursday at five or on Saturday at two'}}},
- {level:'A2',maxTurns:20,register:'informal',topics:['work'],paths:['office'],partner:[4,5],
+ {level:'A2',maxTurns:20,register:'informal',topics:['work'],paths:['office'],partner:[4,5],reacts:[2,4],
   prices:{ticket:{EUR:25,NOK:300,SEK:300,DKK:200}},
   goals:[
    'Tell Nora what you did last weekend, using past tenses.',
@@ -47,7 +49,7 @@ export const levelCheckTasks=[
   details:{reference:{folder:'Reports',paid:'a concert in the park at 19:00',free:'a free walk by the lake at 14:00',meet:'the main entrance of the park, or the bus stop by the lake'},
    'variant-b':{folder:'Weekly',paid:'a football match at the stadium at 15:00',free:'a free market in the old town at 10:00',meet:'the stadium gate, or the fountain in the market square'},
    'variant-c':{folder:'Team',paid:'a film at the open-air cinema at 20:00',free:'a free bike ride along the river at 11:00',meet:'the cinema entrance, or the bridge by the river'}}},
- {level:'B1',maxTurns:22,register:'informal',topics:['community'],paths:['studies','family'],partner:[1,5],
+ {level:'B1',maxTurns:22,register:'informal',topics:['community'],paths:['studies','family'],partner:[1,5],reacts:[1,2],
   goals:[
    'Tell Nora about a recent trip where the plan changed, linking the events clearly.',
    'Give an opinion on the two options for the conversation café and accept a compromise, with a reason.',
@@ -60,7 +62,7 @@ export const levelCheckTasks=[
   details:{reference:{options:'Tuesdays at 18:00 in the library (more space, but it closes at 20:00) or Thursdays at 17:00 in room 2 (smaller, free coffee)',prefer:'Thursday',problem:'room 2 was double-booked and twenty people waited in the corridor',meeting:'on Monday at 17:00 in the office and takes about thirty minutes',steps:'someone must make a poster by Friday and someone must confirm the room booking with reception'},
    'variant-b':{options:'Mondays at 18:30 in the main hall (big, but the choir rehearses next door) or Wednesdays at 17:30 in room 3 (quiet, but no projector)',prefer:'Wednesday',problem:'nobody had the key, so the group waited forty minutes outside in the rain',meeting:'on Tuesday at 16:00 in the library and takes about forty-five minutes',steps:"someone must write a post for the centre's social media by Thursday and someone must ask the caretaker for a spare key"},
    'variant-c':{options:'Saturdays at 11:00 in the café downstairs (relaxed, but people pay for their coffee) or Fridays at 18:00 in room 2 (free, but people are tired after work)',prefer:'Saturday',problem:'beginners and advanced speakers were in one big group and several beginners stopped coming',meeting:'on Sunday at 12:00 in the garden room and takes about an hour',steps:'someone must make a sign-up list by Wednesday and someone must find a second group leader'}}},
- {level:'B2',maxTurns:24,register:'formal',topics:['community','argumentation'],paths:['studies','office'],partner:[4,5],
+ {level:'B2',maxTurns:24,register:'formal',topics:['community','argumentation'],paths:['studies','office'],partner:[4,5],reacts:[2,4],
   goals:[
    'Present the proposal and support it with at least two arguments.',
    'Separate what the available survey data shows from what it does not show.',
@@ -73,7 +75,7 @@ export const levelCheckTasks=[
   details:{reference:{budget:'Longer hours need two staff members on extra shifts. The budget allows at most an eight-week trial of two evenings a week until 21:00.',doubt:'of the cost and because regular quiet users might lose their calm evenings'},
    'variant-b':{budget:'Longer hours need one librarian and one security guard on extra shifts. The budget allows at most a ten-week trial of three evenings a week until 20:00.',doubt:'of safety in the building late in the evening and complaints about noise from the neighbours'},
    'variant-c':{budget:'Longer hours are only possible on the ground floor, with self-service machines and volunteers instead of staff. The budget allows at most a six-week trial of two evenings a week until 22:00.',doubt:'the reading room might turn into a crowded study hall and the cleaning costs would rise'}}},
- {level:'C1',maxTurns:26,register:'formal',topics:['work'],paths:['office'],partner:[2,5],
+ {level:'C1',maxTurns:26,register:'formal',topics:['work'],paths:['office'],partner:[2,5],reacts:[3],
   goals:[
    'Explain the project delay diplomatically, in an appropriate register.',
    'Separate facts, interpretations and uncertainties in the information presented.',
@@ -86,7 +88,7 @@ export const levelCheckTasks=[
   details:{reference:{counter:"another delay will damage the department's credibility",extra:''},
    'variant-b':{counter:'the marketing team has already announced a customer campaign for 1 March',extra:' Mention, when relevant, that two of the four testers are on sick leave this month.'},
    'variant-c':{counter:'the budget year ends in March and unspent project money will be lost',extra:' Mention, when relevant, that the supplier has offered an extra developer for a fee, still without a guarantee.'}}},
- {level:'C2',maxTurns:28,register:'formal',topics:['argumentation'],paths:['office','studies'],partner:[],
+ {level:'C2',maxTurns:28,register:'formal',topics:['argumentation'],paths:['office','studies'],partner:[],reacts:[2,4,5],
   goals:[
    'State the recommendation precisely, showing what it commits to and what it cannot promise.',
    'Show how sources of different kinds were compared and where they cannot be compared.',
@@ -108,6 +110,7 @@ export const levelCheckConversations=Object.keys(learningLanguages).flatMap(lear
   learningLanguage,level:task.level,maxTurns:task.maxTurns,topics:task.topics,paths:task.paths,
   states:['discussion','agreed'],initialState:'discussion',
   criteria:task.goals.map((meaning,n)=>({id:ids[n],meaning,requiresPartnerContext:task.partner.includes(n)})),
+  reactionGoals:task.reacts.map(n=>ids[n]),
   transitions:[{from:'discussion',to:'agreed',requires:ids,terminal:true}],
   // Variants change only details Nora gives (places, times, options, objections),
   // never what the learner brief or the goals state; a retake moves to the next.

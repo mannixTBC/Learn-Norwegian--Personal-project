@@ -22,7 +22,6 @@ const examples = {
   ar:['اسمي آدا.','اسمي ليو.','أستيقظ في السابعة.','أستيقظ في الثامنة.','اسم الجارة _.','اسم الزميل _.','لا أفهم.','هل يمكنك التكرار؟','هل يمكنك التحدث ببطء أكثر؟'],
 };
 const maleNeighbour={ro:'Vecinul se numește _.',en:"The neighbour's name is _.",de:'Mein Nachbar heißt _.',es:'Mi vecino se llama _.',pl:'Sąsiad ma na imię _.',lt:'Kaimyno vardas _.',uk:'Сусіда звати _.',ar:'اسم الجار _.'};
-const colleague = {en:'James',fr:'Marc',es:'Pablo',it:'Marco',pt:'Lucas'};
 const normalize = value => value.toLowerCase().replace(/[\p{P}\s]+/gu,'');
 // Used only if the generated follow-up is missing, repeated or malformed.
 const fallback={
@@ -202,12 +201,12 @@ function openingExamples(context, question) {
   const {lesson,level,lessonId:n}=context;
   if(level!=='A1'||question!==lesson.conversationPrompts[0]?.[0]) return [];
   const {learningLanguage:lang,supportLanguage:support}=currentLanguages();
-  const indexes={1:[0,1],4:[0,1],7:[4],9:[2,3],21:[5],22:[6,7],24:[0,1]}[n];
+  const indexes={1:[0,1],4:[0,1],7:[4],9:[2,3],21:[0,1],22:[6,7],24:[0,1]}[n];
   if(!indexes) return [];
-  const name=n===7?(lang==='it'?'Paolo':'Nora'):(colleague[lang]||'Erik');
-  if(n===7 || n===21) {
+  const name=lang==='it'?'Paolo':'Nora';
+  if(n===7) {
     if(!lesson.dialogue.some(line=>line[1].includes(name))) return [];
-    return [{answer:examples[lang][indexes[0]].replace('_',name),translation:(n===7&&lang==='it'?maleNeighbour[support]:examples[support][indexes[0]]).replace('_',name)},
+    return [{answer:examples[lang][indexes[0]].replace('_',name),translation:(lang==='it'?maleNeighbour[support]:examples[support][indexes[0]]).replace('_',name)},
       {answer:name,translation:name}];
   }
   return indexes.map(i=>({answer:examples[lang][i],translation:examples[support][i]}));

@@ -311,7 +311,8 @@ test('API chat: sesiune compactă, comenzi locale, un singur apel structurat și
     assert.equal((await refused.json()).sessionToken, undefined, 'Failed evaluation never replaces the usable session');
     providerMode = 'invalid';
     const invalid = await request('turn', { sessionToken: first.sessionToken, message: 'Et svar til.' });
-    assert.equal(providerCalls.length, 3, 'truncated JSON is not retried');
+    assert.equal(providerCalls.length, 4, 'truncated JSON is retried once');
+    assert.equal(quotaCalls, 3, 'under the same charge');
     assert.equal(invalid.status, 502);
 
     const beforeFailureUsageCalls = usageCalls.length;

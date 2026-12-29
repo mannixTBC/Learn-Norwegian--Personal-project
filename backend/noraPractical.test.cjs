@@ -107,13 +107,16 @@ test('both direct language questions count immediately. Quoted or incomplete phr
  }
 });
 
-test('wrong speaker evidence is rejected even with short references',async()=>{
+test('wrong speaker evidence credits nothing, and the turn is still saved',async()=>{
  const ctx=setup('study-partner'),command=turn(ctx.session,'Jeg heter Liv.');
- const {evaluate}=evaluator(req=>{
+ const {calls,evaluate}=evaluator((req,name)=>{
+  if(name==='conversation_v2_partner')return {reply:'Hei, Liv!',usedFactIds:[],focusId:''};
   const [a,b,c]=ctx.session.assessment;
   return {criteria:[met(a,transcript(req)[0]),b,c],languageNotes:[]};
  });
- await assert.rejects(evaluate({...ctx,command}),/INVALID_EVIDENCE/);
+ const result=run(ctx,command,await evaluate({...ctx,command}));
+ assert.ok(result.assessment.every(c=>c.status==='missing'));
+ assert.equal(calls.filter(c=>c.response_format.json_schema.name==='conversation_v2_assessment').length,2);
 });
 
 test('one authorized read, no second release after atomic commit. Refusals and failures stay fenced',async()=>{

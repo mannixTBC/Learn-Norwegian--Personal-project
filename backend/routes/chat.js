@@ -4,6 +4,7 @@ const {textModelSettings} = require('../textModel');
 const express = require('express');
 const {prepareCourseSession}=require('../courseRuntime.cjs');
 const teaching=require('../lessonDialogue.cjs');
+const { createTurnReplay } = require('../turnReplay');
 
 const { getOpenAI, isOpenAIConfigured } = require('../openai');
 const { requireAuth } = require('../middleware/authSupabaseUser');
@@ -15,6 +16,7 @@ const {
   lessonFor,
   newSession,
   signSession,
+  renewSession,
   verifySession,
   commandFor,
   localTurn,
@@ -30,6 +32,12 @@ const {
 } = require('../languageTutors').lesson;
 
 const router = express.Router();
+
+const REPLY_TIMEOUT_MS = 15_000;
+// Two attempts together. The app gives up after 60 s, the quota lease after 45 s.
+const REPLY_BUDGET_MS = 25_000;
+const MIN_ATTEMPT_MS = 5_000;
+const replayTurn = createTurnReplay();
 
 const isLocalDevelopment = (req) => process.env.VITE_PREMIUM_DEV_BYPASS === 'true'
   && process.env.NODE_ENV !== 'production'
@@ -64,7 +72,7 @@ const validateKeys = (body, allowed, required = allowed) => {
 
 const commonResponse = ({ session, reply, question, questionTranslation = null, suggestions = [], correction = null, quotaRemaining, usage = null }) => {
   const context = lessonFor(session);
-  session = { ...session, support: { question, questionTranslation, suggestions } };
+  session = renewSession({ ...session, support: { question, questionTranslation, suggestions } });
   return ({
   sessionToken: signSession(session),
   reply,
@@ -177,6 +185,30 @@ router.post('/start', wrap(async (req, res) => {
   }));
 }));
 
+const addUsage = (left, right) => (left && right ? {
+  prompt_tokens: (left.prompt_tokens || 0) + (right.prompt_tokens || 0),
+  completion_tokens: (left.completion_tokens || 0) + (right.completion_tokens || 0),
+  total_tokens: (left.total_tokens || 0) + (right.total_tokens || 0),
+  prompt_tokens_details: { cached_tokens: (left.prompt_tokens_details?.cached_tokens || 0) + (right.prompt_tokens_details?.cached_tokens || 0) },
+} : left || right || null);
+
+// One more attempt when the model answered with something unusable. A refusal, a
+// timeout or a provider error is not repeated, and the learner is charged once.
+async function requestReply(request, onUsage) {
+  const deadline = Date.now() + REPLY_BUDGET_MS;
+  const ask = async (input, timeout) => {
+    const completion = await getOpenAI().chat.completions.create(input, { timeout, maxRetries: 0 });
+    onUsage(completion?.usage || null);
+    return completion;
+  };
+  const completion = await ask(request, REPLY_TIMEOUT_MS);
+  const parsed = parseCompletion(completion);
+  const remaining = deadline - Date.now();
+  if (parsed || completion?.choices?.[0]?.message?.refusal || remaining < MIN_ATTEMPT_MS) return parsed;
+  // A cut-off reply would be cut off again at the same length.
+  return parseCompletion(await ask({ ...request, max_completion_tokens: request.max_completion_tokens + 500 }, Math.min(REPLY_TIMEOUT_MS, remaining)));
+}
+
 /** Continues a signed lesson conversation. The client cannot submit or rewrite history. */
 router.post('/turn', wrap(async (req, res) => {
   validateKeys(req.body, ['sessionToken', 'message']);
@@ -211,20 +243,22 @@ router.post('/turn', wrap(async (req, res) => {
 
   if (!isOpenAIConfigured()) throw fail('Asistentul virtual nu este configurat.', 503);
 
+  res.json(await replayTurn([req.userId, sessionToken, message], () => evaluateTurn(req, session, context, message)));
+}));
+
+async function evaluateTurn(req, session, context, message) {
   const quota = await consumeChatQuota(req);
-  let completion = null;
+  let usage = null;
   let result;
   try {
-    completion = await getOpenAI().chat.completions.create(
-      addLanguageInstructions(buildCompletionRequest(context, session, message)),
-      { timeout: 15_000, maxRetries: 0 },
-    );
-    result = finalizeTurn(parseCompletion(completion), session, context, message);
+    const reply = await requestReply(addLanguageInstructions(buildCompletionRequest(context, session, message)),
+      (spent) => { usage = addUsage(usage, spent); });
+    result = finalizeTurn(reply, session, context, message);
   } catch (error) {
     throw fail('Asistentul nu răspunde momentan. Încearcă din nou.', 502);
   } finally {
     try {
-      await recordChatUsage(req, completion?.usage || null);
+      await recordChatUsage(req, usage);
     } catch (error) {
       console.warn('lesson-chat-usage-failure', { kind: error.name });
     }
@@ -233,7 +267,7 @@ router.post('/turn', wrap(async (req, res) => {
   const updated = result.advanceTurn === true
     ? nextSession(session, message, result)
     : sessionWithAssistantResponse(session, result, result.understood ? message : null);
-  res.json(commonResponse({
+  return commonResponse({
     session: updated,
     reply: result.reply,
     question: updated.lastQuestion,
@@ -241,8 +275,8 @@ router.post('/turn', wrap(async (req, res) => {
     suggestions: result.suggestions,
     correction: result.correction,
     quotaRemaining: quota?.remaining,
-    usage: publicUsage(completion?.usage),
-  }));
-}));
+    usage: publicUsage(usage),
+  });
+}
 
 module.exports = router;
