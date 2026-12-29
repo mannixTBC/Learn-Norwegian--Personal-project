@@ -110,3 +110,12 @@ test('the review of a free conversation is cleaned in the same way',async()=>{
  const {review}=await run({scenario,session,command:{type:'report',commandId:'r',expectedRevision:0},task:'report'});
  assert.equal(review.corrections[0].explanation,'După timp, verbul stă înaintea subiectului.');assert.equal(review.next,'Povestește despre weekend.');
 });
+test('another wording is shown without the sentence that introduces it',async()=>{
+ const {groundedCoach}=await import('./conversation-v2/pedagogy.mjs');
+ const messages=[{id:'u1',role:'user',text:'Hvordan tar jeg tablettene?'}];
+ const shown=alternative=>groundedCoach(messages,{messageId:'u1',quote:'Hvordan tar jeg tablettene?',strength:'Clar.',alternative,practice:'Întreabă.'})?.alternative;
+ const phrase='Hvordan skal jeg ta tablettene?';
+ for(const text of [phrase,`En annen naturlig måte å spørre på er: «${phrase}»`,`Man kann auch sagen: „${phrase}“`,`You can also say: "${phrase}".`])assert.equal(shown(text),phrase);
+ assert.equal(shown('Jeg vil ha to ting: brød og melk.'),'Jeg vil ha to ting: brød og melk.');
+ assert.equal(shown('Du kan si: «Hvordan tar jeg tablettene?»'),undefined);
+});

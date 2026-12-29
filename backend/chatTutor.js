@@ -312,9 +312,13 @@ const renewSession = (session, now = Date.now()) => {
   return { ...session, started, expires: Math.max(session.expires, Math.min(now + SESSION_LIFETIME_MS, started + SESSION_MAX_AGE_MS)) };
 };
 
+// The voice reads the last entry of the history in the course language, so a line that is
+// there to read, in the support language, stays out of it.
+const spokenReply = ({ reply, hint }) => hint && reply.endsWith('\n' + hint) ? reply.slice(0, -hint.length - 1) : reply;
+
 const responseText = ({ reply, question }) => [reply, question].filter(Boolean).join(' ').slice(0, 800);
 
-const sessionWithAssistantResponse = (session, { reply, question = session.lastQuestion, done = session.done, intent, endReason }, userMessage = null) => ({
+const sessionWithAssistantResponse = (session, { reply, hint, question = session.lastQuestion, done = session.done, intent, endReason }, userMessage = null) => ({
   ...session,
   done,
   assisted: session.assisted || intent === 'help',
@@ -326,7 +330,7 @@ const sessionWithAssistantResponse = (session, { reply, question = session.lastQ
     ...(typeof userMessage === 'string' && userMessage.trim()
       ? [{ role: 'user', content: userMessage.trim().slice(0, MAX_MESSAGE_CHARS) }]
       : []),
-    { role: 'assistant', content: responseText({ reply, question: done ? null : question }) },
+    { role: 'assistant', content: responseText({ reply: spokenReply({ reply, hint }), question: done ? null : question }) },
   ].slice(-MAX_HISTORY_MESSAGES),
 });
 
@@ -358,7 +362,7 @@ const nextSession = (session, message, result) => {
     history: [
       ...session.history,
       { role: 'user', content: message },
-      { role: 'assistant', content: responseText({ reply: result.reply, question }) },
+      { role: 'assistant', content: responseText({ reply: spokenReply(result), question }) },
     ].slice(-MAX_HISTORY_MESSAGES),
   };
 };
@@ -660,8 +664,8 @@ const finalizeTurn = (result, session, context, message = '') => {
     const support = supportForQuestion(context, session.lastQuestion, result);
     // The same question stands because the reply was about something else: say what it means.
     // Help and a request to repeat have been answered already.
-    const meaning = !['help', 'repeat'].includes(result.intent) && support.questionTranslation ? '\n' + lessonSupport('translation', support.questionTranslation) : '';
-    return { ...result, intent: result.intent, advanceTurn: false, done: false, reply: reply + meaning,
+    const meaning = !['help', 'repeat'].includes(result.intent) && support.questionTranslation ? lessonSupport('translation', support.questionTranslation) : '';
+    return { ...result, intent: result.intent, advanceTurn: false, done: false, reply: meaning ? reply + '\n' + meaning : reply, hint: meaning,
       question: session.lastQuestion, ...support, correction: null, memory: null };
   }
   const state = { ...policy.applyEvidence(session, context, result, message),
@@ -691,7 +695,7 @@ const finalizeTurn = (result, session, context, message = '') => {
   const hint = blocking ? lessonHint(blocking) : returning ? lessonHint({ goal: openObjectives({ ...session, ...state }, context)[0]?.label }) : '';
   return { ...result, ...state, understood: true, advanceTurn: true, done,
     endReason: done ? complete ? 'objectives_covered' : limit ? 'turn_limit' : 'practice_complete' : null,
-    reply: hint ? reply + '\n' + hint : reply,
+    reply: hint ? reply + '\n' + hint : reply, hint,
     question, ...supportForQuestion(context, question, result),
     coach, correction: null, reviewCandidates: reviewCandidates.slice(-3),
     memory: result.memory && !policy.sensitive(result.memory) ? result.memory : null };

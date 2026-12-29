@@ -55,12 +55,15 @@ export function goalExchange(messages,rows,reactionGoals=[]){
 }
 export const interactionReady=(messages,proof)=>messages.filter(m=>m.role==='user').length>=3&&!!exchangeProof(messages,proof);
 
+// The wording itself, when the model introduced it: 'Another way to ask is: «…»'.
+const wording=value=>value.trim().match(/^[^«»“”„"]{3,}:\s*[«“”„"]([^«»“”„"]+)[»“”"][.!]?$/u)?.[1].trim()||value.trim();
+
 export function groundedCoach(messages,value){
   const i=grounded(messages,value,'user');
   if(i<0||!['strength','alternative','practice'].every(k=>typeof value[k]==='string'&&value[k].trim()&&value[k].length<=360)||
-    words(value.quote).join(' ')===words(value.alternative).join(' '))return null;
+    words(value.quote).join(' ')===words(wording(value.alternative)).join(' '))return null;
   return {messageId:messages[i].id,quote:value.quote.trim(),strength:value.strength.trim(),
-    alternative:value.alternative.trim(),practice:value.practice.trim()};
+    alternative:wording(value.alternative),practice:value.practice.trim()};
 }
 
 export const pace={

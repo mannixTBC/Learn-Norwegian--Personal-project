@@ -285,3 +285,15 @@ test('an answer to something else gets the meaning of the question that stands, 
   assert.equal(say('help').reply,'Jeg skjønner.');assert.equal(say('repeat').reply,'Jeg skjønner.');
  });
 });
+test('a line in the support language is shown and never reaches the text that the voice reads',()=>{
+ for(const support of ['ro','en','de','es','pl','lt','uk','ar'])withPair('nb:'+support,()=>{
+  const context=tutor.lessonFor({level:'A1',lessonId:1}),session=tutor.newSession(context,'learner').session;
+  const result=turn(session,context,'Jeg er litt trøtt.',{intent:'other',advanceTurn:false,reply:'Jeg skjønner.'}).result;
+  assert.ok(result.hint&&result.reply.endsWith('\n'+result.hint),support);
+  const said=value=>value.history.at(-1).content;
+  assert.equal(said(tutor.sessionWithAssistantResponse(session,result,'Jeg er litt trøtt.')),'Jeg skjønner. '+result.question);
+  const next=tutor.nextSession(session,'Jeg hete Alex.',{...result,advanceTurn:true,done:false});
+  assert.equal(said(next),'Jeg skjønner. '+result.question);
+  assert.equal(said(tutor.nextSession(session,'Hei.',{reply:'Hei!',question:'Hva heter du?'})),'Hei! Hva heter du?');
+ });
+});
