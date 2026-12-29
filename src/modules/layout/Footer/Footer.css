@@ -21,6 +21,11 @@
   gap: 7px;
 }
 
+.footer__link {
+  color: #205d54;
+  padding: 6px 0;
+}
+
 @media (max-width: 600px) {
   .footer__inner {
     padding: 16px 18px;

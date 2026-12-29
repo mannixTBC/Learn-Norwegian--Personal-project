@@ -13,6 +13,8 @@ const Footer = () => {
           <span>© {currentYear}</span>
           <span className="footer__separator" aria-hidden="true">•</span>
           <span>{ui('web_7a1d913d26d2a393')}</span>
+          <span className="footer__separator" aria-hidden="true">•</span>
+          <a className="footer__link" href="/confidentialitate/">{ui('web_privacy_policy')}</a>
         </div>
       </div>
     </footer>
