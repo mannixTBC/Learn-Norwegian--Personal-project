@@ -71,13 +71,14 @@ const described = (name, about) => ({
   },
 });
 
-// Who speaks this language, or null for Cartesia. A provider of your own that lists its
-// languages leaves the others to Cartesia.
-function speaker(languageOrLocale) {
-  const chosen = config.active('tts');
-  if (chosen.name === 'cartesia') return null;
+// Who speaks for this role in this language, or null for Cartesia.
+function speaker(languageOrLocale, role = 'nora') {
   const language = languageOf(languageOrLocale);
-  if (!config.LANGUAGES.has(language) || (chosen.custom?.languages && !chosen.custom.languages.includes(language))) return null;
+  return config.LANGUAGES.has(language) ? spokenBy(config.voice(language, role), language) : null;
+}
+// A provider of your own that lists its languages leaves the others to Cartesia.
+function spokenBy(chosen, language) {
+  if (chosen.name === 'cartesia' || (chosen.custom?.languages && !chosen.custom.languages.includes(language))) return null;
   const engine = chosen.custom ? described(chosen.name, chosen.custom) : {elevenlabs, openai}[chosen.name];
   return {
     name: chosen.name, language,
@@ -128,13 +129,16 @@ function openSpeaker(chosen, {role, Socket}, sink) {
   };
 }
 
-const cartesiaSpeaks = () => config.active('tts').name === 'cartesia';
+// Who speaks as Nora in the languages that are learned. The language of a reply is not
+// known yet when its connection is opened.
+const noras = () => new Set(Object.keys(catalog.learning).map(language => speaker(language)?.name || 'cartesia'));
+const cartesiaSpeaks = () => noras().has('cartesia');
 // Opens the connection while a reply is still being written. Sends no text and costs
-// nothing. False when it is Cartesia's connection that should be opened.
+// nothing. False when Cartesia's connection should be opened too.
 function warm() {
-  if (cartesiaSpeaks()) return false;
-  if (config.active('tts').name === 'elevenlabs') fetch('https://api.elevenlabs.io/', {method: 'HEAD', signal: AbortSignal.timeout(3000)}).then(response => response.body?.cancel(), () => {});
-  return true;
+  const names = noras();
+  if (names.has('elevenlabs')) fetch('https://api.elevenlabs.io/', {method: 'HEAD', signal: AbortSignal.timeout(3000)}).then(response => response.body?.cancel(), () => {});
+  return !names.has('cartesia');
 }
 
-module.exports = {speaker, openSpeaker, warm, cartesiaSpeaks};
+module.exports = {speaker, spokenBy, openSpeaker, warm, cartesiaSpeaks};

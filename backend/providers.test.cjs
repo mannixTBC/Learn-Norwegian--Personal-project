@@ -326,3 +326,83 @@ test('the check at the start leaves aside what is set up wrongly, and keeps what
   answer = () => new Response(Buffer.from('ID3'));
   assert.equal((await lessonSpeech({text: 'Etter kontrollen', voice: 'nora'})).headers['X-Audio-Provider'], 'cartesia');
 });
+
+const ELEVEN = {ELEVENLABS_API_KEY: 'eleven-secret', ELEVENLABS_FEMALE_VOICE_ID: 'her', ELEVENLABS_VOICE_ID: 'him'};
+const ACME = {ACME_KEY: 'acme-secret', TTS_PROVIDER_ACME: {url: 'https://voice.acme.test/{voice}', keyVariable: 'ACME_KEY', voices: {default: 'ana'}}};
+// Who speaks, as the app is told, for one voice in one language.
+let line = 0;
+const speaks = async (voice, locale) => (await lessonSpeech({text: `Hei ${line++}`, voice, locale})).headers['X-Audio-Provider'];
+
+test('each voice and each language can have a provider of its own, and the rest stay as they were', async () => {
+  use({...ELEVEN, ...ACME, VOICE_TTS_MIX: {male: 'ElevenLabs', ro: 'openai', de: {nora: 'acme', male: 'cartesia'}}});
+  assert.deepEqual(config.problems(), []);
+  assert.equal(await speaks('nora', 'no-NO'), 'cartesia'); assert.equal(await speaks('female', 'no-NO'), 'cartesia');
+  assert.equal(await speaks('male', 'no-NO'), 'elevenlabs'); assert.match(calls.at(-1).url, /\/him\?/);
+  // The language is named more exactly than the voice.
+  assert.equal(await speaks('nora', 'de-DE'), 'acme'); assert.equal(await speaks('male', 'de-DE'), 'cartesia'); assert.equal(await speaks('female', 'de-DE'), 'cartesia');
+  assert.equal((await feedbackSpeech('Bravo!', undefined, 'ro')).provider, 'openai'); assert.equal((await feedbackSpeech('Well done!', undefined, 'en')).provider, 'cartesia');
+  // The general choice may be another one, with some voices given back to Cartesia.
+  use({VOICE_TTS_PROVIDER: 'acme', VOICE_TTS_MIX: {nora: 'cartesia'}});
+  assert.deepEqual([await speaks('nora', 'fr-FR'), await speaks('female', 'fr-FR'), await speaks('male', 'fr-FR')], ['cartesia', 'acme', 'acme']);
+});
+
+test('the same sentence spoken by two providers is never mixed up, and the older route asks for the right voice', async () => {
+  use({...ELEVEN, VOICE_TTS_MIX: {male: 'elevenlabs'}});
+  for (const [voice, provider] of [['male', 'elevenlabs'], ['nora', 'cartesia'], ['male', 'elevenlabs-cache'], ['nora', 'cartesia-cache']])
+    assert.equal((await lessonSpeech({text: 'To stemmer.', voice, locale: 'no-NO'})).headers['X-Audio-Provider'], provider);
+  const http = require('node:http'), server = require('express')().use(require('./routes/speech')).listen(0);
+  await new Promise(ready => server.once('listening', ready));
+  const ask = query => new Promise((done, failed) => http.get(`http://127.0.0.1:${server.address().port}/?${query}`, res => { res.resume(); done(res.headers['x-audio-provider']); }).on('error', failed));
+  assert.equal(await ask('text=God+dag&voice=male&provider=cartesia'), 'elevenlabs'); assert.equal(await ask('text=God+dag&voice=female&provider=cartesia'), 'cartesia');
+  server.closeAllConnections(); server.close();
+});
+
+test('Cartesia and ElevenLabs both speak while the sentence is written, each for its own voices', () => {
+  use({...ELEVEN, VOICE_TTS_MIX: {male: 'elevenlabs', de: {nora: 'elevenlabs'}, es: 'openai'}});
+  const opened = [];
+  class Socket extends EventEmitter { constructor(url) { super(); this.readyState = 0; opened.push(new URL(url).host); } send() {} close() {} }
+  for (const [voice, locale] of [['nora', 'no-NO'], ['male', 'no-NO'], ['nora', 'de-DE'], ['nora', 'es-ES']]) {
+    const speech = openLessonSpeech({voice, locale, Socket});
+    if (locale === 'es-ES') assert.equal(speech, null, 'each sentence is made whole'); else speech.cancel();
+  }
+  assert.deepEqual(opened, ['api.cartesia.ai', 'api.elevenlabs.io', 'api.elevenlabs.io']);
+  // Both are made ready for a reply, because its language is not known yet.
+  assert.equal(require('./providers/speech').cartesiaSpeaks(), true);
+  use({VOICE_TTS_MIX: {nora: 'elevenlabs'}}); assert.equal(require('./providers/speech').cartesiaSpeaks(), false);
+});
+
+test('a mistake in the mix touches only the voices it is about', async () => {
+  for (const [mix, expected] of [['{male: elevenlabs}', /VOICE_TTS_MIX.*JSON/], [{narrator: 'openai'}, /„narrator”.*nora, female, male/], [{xx: 'openai'}, /„xx”/], [{male: {nb: 'openai'}}, /„male”/], [{nb: {tutor: 'openai'}}, /„nb”/], [{nb: 3}, /„nb”/]]) {
+    config.reset(); use({...ACME, VOICE_TTS_PROVIDER: 'acme', VOICE_TTS_MIX: mix});
+    assert.match(config.problems()[0].detail, expected); assert.equal(config.problems()[0].part, 'mix');
+    assert.equal(await speaks('male', 'no-NO'), 'acme', 'the general choice stays');
+    assert.match((await checkProviders({log() {}}))[1], /^Vocile alese separat: NU le pot folosi\. .*Folosesc acme\.$/);
+  }
+  delete process.env.VOICE_TTS_PROVIDER; config.reset();
+  // One provider has no key, another no voice for women, a third does not speak the language.
+  use({VOICE_TTS_MIX: {male: 'elevenlabs', ro: 'openai', de: 'acme'}, TTS_PROVIDER_ACME: {...ACME.TTS_PROVIDER_ACME, languages: ['nb']}});
+  assert.deepEqual(config.problems().map(({part}) => part), ['tts:elevenlabs', 'tts:acme']);
+  assert.match(config.problems()[0].detail, /ELEVENLABS_API_KEY/); assert.match(config.problems()[1].detail, /„de”/);
+  assert.deepEqual([await speaks('male', 'no-NO'), await speaks('nora', 'de-DE'), await speaks('nora', 'ro-RO')], ['cartesia', 'cartesia', 'openai']);
+  // Only the voices really given to ElevenLabs must be chosen there.
+  use({ELEVENLABS_API_KEY: 'x', ELEVENLABS_VOICE_ID: 'him'}); delete process.env.TTS_PROVIDER_ACME; use({VOICE_TTS_MIX: {male: 'elevenlabs'}});
+  assert.deepEqual(config.problems(), []);
+  use({VOICE_TTS_MIX: {female: 'elevenlabs'}}); assert.match(config.problems()[0].detail, /ELEVENLABS_FEMALE_VOICE_ID/);
+  assert.ok(!printed.join().includes('secret'));
+});
+
+test('the check at the start tries each place in the mix and gives up only the provider that fails', async () => {
+  use({...ELEVEN, ...ACME, VOICE_TTS_MIX: {male: 'elevenlabs', ro: 'elevenlabs', de: {nora: 'acme'}, nora: 'cartesia'}});
+  const heard = [];
+  let lines = await checkProviders({log: text => heard.push(text)});
+  assert.equal(lines.length, 8); assert.deepEqual(heard, lines.map(text => 'PROVIDERI | ' + text));
+  assert.equal(lines[0], 'Vocea: cartesia'); assert.match(lines[1], /^Vocea pentru bărbat, ro: elevenlabs, verificat în/);
+  assert.match(lines[2], /^Vocea pentru de \(Nora\): acme, verificat în/); assert.equal(lines[3], 'Vocea pentru Nora: cartesia'); assert.equal(lines[4], 'Urechile: deepgram');
+  assert.deepEqual(calls.map(({url}) => url.replace(/\?.*/, '').split('/').at(-1)).sort(), ['ana', 'her', 'him']);
+  // A wrong voice at ElevenLabs leaves acme and Cartesia alone; a busy acme stays chosen.
+  answer = call => (call.url.includes('elevenlabs') ? json({detail: 'no such voice'}, 404) : json({}, 503));
+  lines = await checkProviders({log() {}});
+  assert.match(lines[1], /elevenlabs NU merge: .*cod 404.*Folosesc cartesia/); assert.match(lines[2], /acme, rămâne ales/);
+  answer = () => new Response(Buffer.from('ID3'));
+  assert.deepEqual([await speaks('male', 'no-NO'), await speaks('nora', 'de-DE'), await speaks('female', 'no-NO')], ['cartesia', 'acme', 'cartesia']);
+});

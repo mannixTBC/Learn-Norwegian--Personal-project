@@ -37,7 +37,7 @@ const handleSpeech = async (req, res, next) => {
   const voiceId = voice === 'female' ? ELEVENLABS_FEMALE_VOICE_ID : ELEVENLABS_VOICE_ID;
 
   // Requests without a provider are the website's older ones: ElevenLabs, unless another voice was chosen.
-  if (input.provider === 'cartesia' || speaker(voiceLanguage().speechLocale)) {
+  if (input.provider === 'cartesia' || speaker(voiceLanguage().speechLocale, voice)) {
     try {
       const stream = req.method === 'GET' && input.stream === '1';
       const controller = new AbortController();

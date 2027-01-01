@@ -3,6 +3,7 @@
 // server; with none of them set, the server works exactly as before they existed.
 //
 //   VOICE_TTS_PROVIDER   cartesia (default), elevenlabs, openai or a name of your own
+//   VOICE_TTS_MIX        another provider for some voices or languages only, as JSON
 //   VOICE_STT_PROVIDER   deepgram (default), elevenlabs, openai or a name of your own
 //   LLM_MODEL            provider/model for everything Nora thinks and writes
 //   LLM_REPLY_MODEL, LLM_CHAT_MODEL, LLM_FEEDBACK_MODEL   the same, for one task only
@@ -137,16 +138,67 @@ function provider(kind, given) {
   return {name};
 }
 
-// What the voice providers built into the server need besides their key.
-function checkBuiltInVoices({name, custom}) {
+const EVERY_VOICE = [...LANGUAGES].flatMap(language => ROLES.map(role => [language, role]));
+// What the voice providers built into the server need besides their key, for the voices they speak.
+function checkBuiltInVoices({name, custom}, uses = EVERY_VOICE) {
   const variable = `${name.toUpperCase()}_VOICES`, voices = custom ? undefined : json(variable);
   if (voices) checkVoices(voices, variable);
   if (name !== 'elevenlabs') return;
-  for (const language of LANGUAGES) for (const role of ROLES) if (!elevenLabsVoice(language, role))
+  for (const [language, role] of uses) if (!elevenLabsVoice(language, role))
     throw problem('Pentru elevenlabs alege vocile: pune ELEVENLABS_FEMALE_VOICE_ID și ELEVENLABS_VOICE_ID (bărbat), sau ELEVENLABS_VOICES pentru voci diferite pe limbi.');
 }
 const elevenLabsVoice = (language, role) => voiceFrom(json('ELEVENLABS_VOICES'), language, role)
   || (role === 'male' ? env('ELEVENLABS_VOICE_ID') : env('ELEVENLABS_FEMALE_VOICE_ID'));
+
+// {"male": "elevenlabs", "ro": "openai", "de": {"nora": "acme"}}
+function readMix() {
+  const variable = 'VOICE_TTS_MIX', value = json(variable) || {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (!ROLES.includes(key) && !LANGUAGES.has(key)) throw problem(`${variable}: „${key}” nu este o voce sau o limbă cunoscută. Folosește ${[...ROLES, ...LANGUAGES].join(', ')}.`);
+    if (isText(entry)) continue;
+    if (ROLES.includes(key)) throw problem(`${variable}: la „${key}” scrie numele unui provider, de exemplu "elevenlabs".`);
+    if (!isObject(entry) || !Object.keys(entry).length || Object.entries(entry).some(([role, name]) => !ROLES.includes(role) || !isText(name)))
+      throw problem(`${variable}: la „${key}” scrie un provider sau {"nora": "...", "female": "...", "male": "..."}.`);
+  }
+  return value;
+}
+const plainName = given => given.trim().toLowerCase().replaceAll('-', '_');
+// A language is named more exactly than a voice, so it goes first.
+function picked(mix, language, role) {
+  const own = mix[language], name = isText(own) ? own : own?.[role] || mix[role];
+  return name && plainName(name);
+}
+// Every provider named in the mix: where it was chosen, and the provider itself or why it
+// cannot be used. Its voices are then Cartesia's; the other ones are not touched.
+function mixed() {
+  const mix = readMix(), found = new Map();
+  for (const [key, entry] of Object.entries(mix)) {
+    const where = ROLES.includes(key) ? [{role: key, name: entry}] : isText(entry) ? [{language: key, name: entry}] : Object.entries(entry).map(([role, name]) => ({language: key, role, name}));
+    for (const {name, ...place} of where) found.set(plainName(name), [...(found.get(plainName(name)) || []), place]);
+  }
+  return [...found].map(([name, where]) => {
+    if (name === 'cartesia') return {name, where, chosen: PARTS.tts.standard()};
+    let detail = refused.get('tts:' + name);
+    if (!detail) try {
+      const chosen = provider('TTS', name);
+      checkBuiltInVoices(chosen, EVERY_VOICE.filter(([language, role]) => picked(mix, language, role) === name));
+      const silent = where.find(({language}) => language && chosen.custom?.languages && !chosen.custom.languages.includes(language));
+      if (silent) throw problem(`VOICE_TTS_MIX: „${name}” nu are limba „${silent.language}” în „languages”.`);
+      return {name, where, chosen};
+    } catch (error) { detail = detailOf(error); }
+    return {name, where, detail};
+  });
+}
+// The provider of one voice in one language.
+function voice(language, role) {
+  let name;
+  try { name = picked(readMix(), language, role); }
+  catch (error) { detailOf(error); report('mix', active('tts').name); }
+  if (!name) return active('tts');
+  const {chosen} = mixed().find(entry => entry.name === name);
+  if (!chosen) report('tts:' + name, PARTS.tts.standard().name);
+  return chosen || PARTS.tts.standard();
+}
 
 // provider/model, or only the name of a provider of your own that states its model.
 const LLM_ROLES = {reply: 'LLM_REPLY_MODEL', chat: 'LLM_CHAT_MODEL', feedback: 'LLM_FEEDBACK_MODEL'};
@@ -180,35 +232,44 @@ const PARTS = {
 // Part -> why its chosen provider is not used, found when the server tried it at the start.
 const refused = new Map();
 const reported = new Set();
-function report(part) {
+function report(part, using) {
   if (reported.has(part)) return;
   reported.add(part);
   // The reason is in the lines written when the server starts (check.js).
-  console.error(JSON.stringify({event: 'provider_refused', part, using: PARTS[part].standard().name}));
+  console.error(JSON.stringify({event: 'provider_refused', part, using}));
 }
+// What is wrong with the variables. Any other error is not about them and goes on.
+function detailOf(error) {
+  if (error.code !== 'PROVIDER_CONFIG') throw error;
+  return error.detail;
+}
+const standard = part => (PARTS[part] || PARTS.tts).standard();
 
 // The provider in use for a part: the chosen one, or the default when that cannot work.
 function active(part) {
   if (refused.has(part)) return PARTS[part].standard();
   try { return PARTS[part].read(); }
   catch (error) {
-    if (error.code !== 'PROVIDER_CONFIG') throw error;
-    report(part);
-    return PARTS[part].standard();
+    detailOf(error);
+    report(part, standard(part).name);
+    return standard(part);
   }
 }
-function refuse(part, detail) { refused.set(part, detail); report(part); }
+// part is one of PARTS, or tts: and the name of a provider in the mix.
+function refuse(part, detail) { refused.set(part, detail); report(part, standard(part).name); }
 
 // Every choice that is not in force, and why.
 function problems() {
   const found = [];
   for (const part of Object.keys(PARTS)) {
     let detail = refused.get(part);
-    if (!detail) try { PARTS[part].read(); } catch (error) { if (error.code !== 'PROVIDER_CONFIG') throw error; detail = error.detail; }
+    if (!detail) try { PARTS[part].read(); } catch (error) { detail = detailOf(error); }
     if (detail) found.push({part, detail});
   }
+  try { for (const {name, detail} of mixed()) if (detail) found.push({part: 'tts:' + name, detail}); }
+  catch (error) { found.push({part: 'mix', detail: detailOf(error)}); }
   return found;
 }
 
-module.exports = {active, standard: part => PARTS[part].standard(), problems, refuse, voiceFrom, elevenLabsVoice, json, env, problem, LANGUAGES, ROLES, PARTS: Object.keys(PARTS),
+module.exports = {active, voice, mixed, standard, problems, refuse, voiceFrom, elevenLabsVoice, json, env, problem, LANGUAGES, ROLES, PARTS: Object.keys(PARTS),
   reset() { refused.clear(); reported.clear(); }};

@@ -57,7 +57,7 @@ async function lessonSpeech({text, voice = 'male', slow = false, locale = 'no-NO
   const role = voice === 'female' || voice === 'nora' ? voice : 'male';
   const transcript = text.trim();
   // Another provider chosen on the server speaks instead, with its own voice for the role.
-  const other = voices.speaker(locale);
+  const other = voices.speaker(locale, role);
   if (other) {
     const speed = other.speed(role, slow), cacheKey = JSON.stringify([other.name, other.voice(role), other.model(), locale, speed, transcript]);
     const ready = audioCache.get(cacheKey);
@@ -200,7 +200,7 @@ function openLessonSpeech({voice = 'male', locale = 'no-NO', voiceId, signal, So
     },
     failed,
   };
-  const other = voices.speaker(locale);
+  const other = voices.speaker(locale, role);
   speech = other ? voices.openSpeaker(other, {role, Socket}, heard) : openCartesia({role, locale, voiceId, Socket}, heard);
   if (!speech) return null;
   signal?.addEventListener('abort', failed, {once: true});

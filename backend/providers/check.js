@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const config = require('./config');
-const {speaker} = require('./speech');
+const {spokenBy} = require('./speech');
 const {listener} = require('./transcription');
 const {thinker} = require('./llm');
 
@@ -15,11 +15,12 @@ const sample = () => fs.readFileSync(path.join(__dirname, 'sample.aac'));
 const isMp3 = audio => audio.toString('latin1', 0, 3) === 'ID3' || (audio[0] === 0xff && (audio[1] & 0xe6) === 0xe2);
 const languageFor = (chosen, usual) => (chosen.custom?.languages && !chosen.custom.languages.includes(usual) ? chosen.custom.languages[0] : usual);
 
+async function say(chosen, signal, {language = languageFor(chosen, 'nb'), role = 'nora'} = {}) {
+  const {audio} = await spokenBy(chosen, language).render({text: 'Hei!', role, signal});
+  if (!isMp3(audio)) throw wrong('sunetul primit nu este MP3; scrie în „format” ce trimite providerul, de exemplu wav');
+}
 const tries = {
-  async tts(chosen, signal) {
-    const {audio} = await speaker(languageFor(chosen, 'nb')).render({text: 'Hei!', signal});
-    if (!isMp3(audio)) throw wrong('sunetul primit nu este MP3; scrie în „format” ce trimite providerul, de exemplu wav');
-  },
+  tts: say,
   async stt(chosen, signal) {
     const language = languageFor(chosen, 'en'), code = language === 'nb' ? 'no' : language, ears = listener(code);
     await ears.transcribe({audio: sample(), language: code, signal});
@@ -94,23 +95,47 @@ function quoted(error) {
 }
 
 const label = ({name, model}) => (model ? `${name}/${model}` : name);
+async function tried(title, chosen, part, attempt) {
+  const started = Date.now();
+  try { await attempt; return `${title}: ${label(chosen)}, verificat în ${((Date.now() - started) / 1000).toFixed(1)} s`; }
+  catch (error) {
+    if (!lasting(error)) return `${title}: ${label(chosen)}, rămâne ales, dar la verificare ${explain(error)}`;
+    config.refuse(part, explain(error));
+    return `${title}: ${label(chosen)} NU merge: ${explain(error)}. Folosesc ${label(config.standard(part))} până corectezi și repornești.`;
+  }
+}
+
+const VOICES = {nora: 'Nora', female: 'femeie', male: 'bărbat'};
+const placeName = ({language, role}) => (!language ? VOICES[role] : role ? `${language} (${VOICES[role]})` : language);
+// One line for each provider named in VOICE_TTS_MIX, tried once for each place it was given.
+async function checkMix(timeout) {
+  let mixed;
+  try { mixed = config.mixed(); }
+  catch (error) { return [`Vocile alese separat: NU le pot folosi. ${error.detail} Folosesc ${label(config.active('tts'))}.`]; }
+  return Promise.all(mixed.map(({name, where, chosen, detail}) => {
+    const title = `Vocea pentru ${where.map(placeName).join(', ')}`;
+    if (detail) return `${title}: NU pot folosi ${name}. ${detail} Folosesc ${label(config.standard('tts'))}.`;
+    if (name === 'cartesia') return `${title}: cartesia`;
+    const signal = AbortSignal.timeout(timeout);
+    // One after another: some accounts accept very few requests at a time.
+    return tried(title, chosen, 'tts:' + name, where.reduce((before, place) => before.then(() => say(chosen, signal, place)), Promise.resolve()));
+  }));
+}
+
 async function checkProviders({log = console.log, timeout = 15_000} = {}) {
   const problems = new Map(config.problems().map(({part, detail}) => [part, detail])), shared = new Map();
+  const mix = checkMix(timeout);
   const lines = await Promise.all(config.PARTS.map(async part => {
     const chosen = config.active(part), standard = config.standard(part);
     if (problems.has(part)) return `${NAMES[part]}: NU pot folosi ce ai ales. ${problems.get(part)} Folosesc ${label(standard)}.`;
     if (label(chosen) === label(standard)) return `${NAMES[part]}: ${label(chosen)}`;
-    const started = Date.now(), signal = AbortSignal.timeout(timeout);
+    const signal = AbortSignal.timeout(timeout);
     // Lessons and feedback ask in the same way; one answer serves both.
     const key = ['chat', 'feedback'].includes(part) ? label(chosen) : part;
     if (!shared.has(key)) shared.set(key, tries[part](chosen, signal));
-    try { await shared.get(key); return `${NAMES[part]}: ${label(chosen)}, verificat în ${((Date.now() - started) / 1000).toFixed(1)} s`; }
-    catch (error) {
-      if (!lasting(error)) return `${NAMES[part]}: ${label(chosen)}, rămâne ales, dar la verificare ${explain(error)}`;
-      config.refuse(part, explain(error));
-      return `${NAMES[part]}: ${label(chosen)} NU merge: ${explain(error)}. Folosesc ${label(standard)} până corectezi și repornești.`;
-    }
+    return tried(NAMES[part], chosen, part, shared.get(key));
   }));
+  lines.splice(1, 0, ...await mix);
   for (const line of lines) log('PROVIDERI | ' + line);
   return lines;
 }
