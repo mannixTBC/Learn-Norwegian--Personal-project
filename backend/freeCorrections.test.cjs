@@ -42,8 +42,11 @@ test('the fast model writes only the reply; corrections come from the main model
 });
 
 test('the default splits the reply; only an explicit false turns it off',()=>{
- const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'conversationV2.js'),'utf8');
- assert.match(source,/splitReply:process\.env\.CONVERSATION_V2_SPLIT_REPLY!=='false'/);
+ const {conversationSettings}=require('./textModel'),before=process.env.CONVERSATION_V2_SPLIT_REPLY;
+ try{
+  delete process.env.CONVERSATION_V2_SPLIT_REPLY;assert.equal(conversationSettings().splitReply,true);
+  process.env.CONVERSATION_V2_SPLIT_REPLY='false';assert.equal(conversationSettings().splitReply,false);
+ }finally{if(before===undefined)delete process.env.CONVERSATION_V2_SPLIT_REPLY;else process.env.CONVERSATION_V2_SPLIT_REPLY=before;}
 });
 
 test('Nora is not held back by slow corrections, and a failed notes call costs only the notes',async()=>{

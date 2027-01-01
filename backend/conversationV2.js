@@ -6,6 +6,8 @@ const {consumeChatQuota,recordChatUsage,refundChatQuota}=require('./chatUsage');
 const {getFreeAccess}=require('./freeAccess');
 const {isAndroidTestUser}=require('./androidTestAccess');
 const dialogueSpeech=require('./dialogueSpeech');
+const {conversationSettings}=require('./textModel');
+const {thinker}=require('./providers/llm');
 
 const createLiveQuota=(consume,release)=>async req=>{try{await consume(req);}finally{await release(req,null);}};
 function mount(app,express,dependencies={}){
@@ -64,8 +66,7 @@ function mount(app,express,dependencies={}){
   },
   access:dependencies.access||getFreeAccess(),
   canSaveLiveTranscript:async owner=>{const {data,error}=await client.from('voice_transcript_preferences').select('improvement_consent').eq('user_id',owner).maybeSingle();if(error)throw error;return data?.improvement_consent===true;},
-  ai:{enabled:process.env.CONVERSATION_V2_AI_ENABLED==='true',getClient:require('./openai').getOpenAI,
-   getSettings:()=>({...require('./textModel').textModelSettings('chat'),streamModel:process.env.OPENAI_SCENARIO_STREAM_MODEL||'gpt-4.1-mini',streamTier:['priority','fast'].includes(process.env.OPENAI_SCENARIO_STREAM_TIER)?process.env.OPENAI_SCENARIO_STREAM_TIER:undefined,splitReply:process.env.CONVERSATION_V2_SPLIT_REPLY!=='false',leadField:process.env.CONVERSATION_V2_LEAD==='true',warmOnOpen:process.env.CONVERSATION_V2_WARM==='true',leadModel:process.env.OPENAI_SCENARIO_LEAD_MODEL||undefined}),consumeQuota:consumeChatQuota,recordUsage:recordChatUsage,refundQuota:req=>refundChatQuota(req,client),
+  ai:{enabled:process.env.CONVERSATION_V2_AI_ENABLED==='true',getClient:()=>thinker('reply')||require('./openai').getOpenAI(),getSettings:conversationSettings,consumeQuota:consumeChatQuota,recordUsage:recordChatUsage,refundQuota:req=>refundChatQuota(req,client),
    aheadKey:link.sessions.key,onAhead:event=>console.info(JSON.stringify({event:'v2_ahead',...event})),
    onAccountingError:event=>console.warn(event.code),onTiming:event=>console.info(JSON.stringify({event:'v2_provider_timing',...event}))},
   live:{enabled:process.env.CONVERSATION_V2_LIVE_ENABLED==='true',getApiKey:()=>process.env.OPENAI_API_KEY,

@@ -44,16 +44,14 @@ const refuse = (socket, status) => { socket.write('HTTP/1.1 ' + status + '\r\nCo
 
 // The language the route for dictation tickets would use for this client, or nothing.
 function dictationLanguage(req) {
-  if (!process.env.DEEPGRAM_API_KEY) return null;
   try {
-    const { deepgramEnabled, languageCode } = require('./deepgramTranscription');
+    const { hears, languageCode } = require('./deepgramTranscription');
     const { languageMiddleware, requireTranscriptionLanguage } = require('./languageContext');
-    if (!deepgramEnabled()) return null;
     let language = null;
     const res = { set() { return res; }, status() { return res; }, json() { return res; } };
     languageMiddleware({ headers:req.headers, get:name => req.headers[name.toLowerCase()], baseUrl:'/api/transcription', method:'POST', query:{} },
       res, () => { language = languageCode(requireTranscriptionLanguage()); });
-    return language;
+    return language && hears(language) ? language : null;
   } catch { return null; }
 }
 
@@ -63,8 +61,12 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
   enabled = () => process.env.CONVERSATION_V2_ENABLED === 'true' }) => {
   const server = new WebSocketServer({ noServer:true, maxPayload:65536 });
   const agent = new http.Agent({ keepAlive:true });
+  // Closes the links on which nothing is being said, so that the app opens them again on
+  // the server's new version, and returns how many are still open.
+  upgrade.leave = () => { for (const client of server.clients) client.rest?.(); return server.clients.size; };
+  return upgrade;
   // Returns false when the request is not for the link.
-  return function upgrade(req, socket, head) {
+  function upgrade(req, socket, head) {
     if (req.url !== PATH) return false;
     if (!enabled()) { refuse(socket, '404 Not Found'); return true; }
     socket.on('error', () => {});
@@ -79,7 +81,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       server.handleUpgrade(req, socket, head, client => serve(client, req));
     })).catch(() => deny('503 Service Unavailable'));
     return true;
-  };
+  }
 
   function serve(client, req) {
     const owner = req.userId, secret = randomBytes(32).toString('hex'), token = req.accessToken;
@@ -180,6 +182,7 @@ exports.create = ({ port, authenticate, reserve, unlimited = () => false, openDi
       warm = undefined; clearTimeout(warmTimer);
       attach(prepared || openDictation(language), !!prepared);
     }
+    client.rest = () => { if (!dictation && !turns.size) client.close(1001); };
     const stopDictation = () => { if (dictation) { dictation.cancelled = true; dictation.source.cancel(); } };
 
     function turn({ id, session, body, audio }) {

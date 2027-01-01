@@ -64,7 +64,7 @@ async function fixture(t, options = {}) {
     });
     return {socket, messages, until, say:message => socket.send(JSON.stringify(message))};
   };
-  return {state, port, connect};
+  return {state, port, connect, leave:upgrade.leave};
 }
 
 test('an account that cannot be proved gets no link', async t => {
@@ -101,6 +101,22 @@ test('a refused turn reaches the app with its status and code', async t => {
   assert.deepEqual(await client.until(m => m.type === 'turn-end'), {type:'turn-end', id:'b', status:409, body:{code:'REVISION_CONFLICT'}});
   client.say({type:'turn', id:'c', session:'nope', body:{}});
   assert.equal((await client.until(m => m.id === 'c')).status, 400);
+});
+
+test('when a new version takes over, quiet links close at once and a busy one after its turn', async t => {
+  const {connect, leave} = await fixture(t);
+  const quiet = connect(), busy = connect();
+  await Promise.all([quiet, busy].map(client => client.until(m => m.type === 'ready')));
+  busy.say({type:'turn', id:'g', session, body:{commandId:randomUUID(), expectedRevision:1, text:'hang'}});
+  await busy.until(m => m.event?.type === 'audio');
+  const gone = once(quiet.socket, 'close');
+  assert.equal(leave(), 2);
+  assert.equal((await gone)[0], 1001);
+  assert.equal(leave(), 1); assert.equal(busy.socket.readyState, WebSocket.OPEN);
+  const ended = once(busy.socket, 'close');
+  busy.say({type:'abort', id:'g'});
+  const timer = setInterval(leave, 10); await ended; clearInterval(timer);
+  assert.equal(leave(), 0);
 });
 
 test('an abandoned turn stops on the server', async t => {

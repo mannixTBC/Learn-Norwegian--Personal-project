@@ -1,6 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {transcribeDeepgram,validateAudio,deepgramEnabled,languageCode,normalizeTranscript,createTranscriptionGuard}=require('./deepgramTranscription');
+const {transcribeDeepgram,validateAudio,languageCode,normalizeTranscript,createTranscriptionGuard}=require('./deepgramTranscription');
+const {active}=require('./providers/config');
 const {execFileSync}=require('node:child_process');
 const sample=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=440:duration=1','-c:a','aac','-movflags','empty_moov+frag_keyframe','-f','mp4','pipe:1'],{windowsHide:true});
 const payload=(text='Jeg heter Ana.')=>({results:{channels:[{alternatives:[{transcript:text,confidence:.94,words:[{word:'jeg',punctuated_word:'Jeg',start:0,end:.4,confidence:.98}]}]}]}});
@@ -31,8 +32,8 @@ test('lesson transcription preserves independently detected Romanian/Norwegian s
 test('missing key fails before making a paid request; provider selection is explicit',async t=>{
  env(t,{DEEPGRAM_API_KEY:undefined});let calls=0;
  await assert.rejects(transcribeDeepgram({audio:sample,mimeType:'audio/mp4'},async()=>{calls++;}),{code:'STT_NOT_CONFIGURED'});
- assert.equal(calls,0);assert.equal(deepgramEnabled(),true);
- delete process.env.VOICE_STT_PROVIDER;assert.equal(deepgramEnabled(),false);
+ assert.equal(calls,0);assert.equal(active('stt').name,'deepgram');
+ delete process.env.VOICE_STT_PROVIDER;assert.equal(active('stt').name,'openai');
 });
 test('provider access, quota, malformed results and network failures return safe errors',async t=>{
  env(t);

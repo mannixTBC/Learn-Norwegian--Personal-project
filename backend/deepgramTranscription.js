@@ -1,7 +1,11 @@
 // Server only. Never import this module into the Expo application.
 const {verifiedAudio}=require('./verifiedAudio');
+const {listener,hears}=require('./providers/transcription');
 const fail = (message, status, code) => Object.assign(new Error(message), { status, code });
-const languages = new Set(['no', 'en', 'de', 'fr', 'ro', 'pl', 'uk', 'sv', 'da']);
+// Every learning and support language of the app.
+const languages = new Set(['no', 'en', 'de', 'fr', 'es', 'pt', 'da', 'it', 'sv', 'nl', 'ro', 'pl', 'uk', 'lt', 'ar']);
+// Nova-3 hears Arabic when it is asked for, but cannot recognise that it is Arabic.
+const undetectable = new Set(['ar']);
 const audioTypes = new Set(['audio/mp4', 'audio/webm', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mpeg']);
 const MAX_AUDIO_BYTES = 1_000_000;
 
@@ -13,10 +17,10 @@ function languageCode(value = 'no') {
   return code;
 }
 
-function deepgramEnabled() {
-  const provider = (process.env.VOICE_STT_PROVIDER || (process.env.DEEPGRAM_API_KEY ? 'deepgram' : 'openai')).trim();
-  if (!['deepgram', 'openai'].includes(provider)) throw fail('Transcrierea nu este configurată corect.', 503, 'STT_CONFIGURATION');
-  return provider === 'deepgram';
+// The chosen provider transcribes a recording; every one answers in the same shape.
+function transcribe(input) {
+  const other = Array.isArray(input.detectLanguages) ? listener(...input.detectLanguages.map(languageCode)) : listener(languageCode(input.language));
+  return other ? other.transcribe({...input, language: languageCode(input.language), detectLanguages: input.detectLanguages?.map(languageCode)}) : transcribeDeepgram(input);
 }
 
 function validateAudio({ audioBase64, mimeType, duration } = {}) {
@@ -70,7 +74,8 @@ async function transcribeDeepgram({ audio, mimeType, language = 'no', detectLang
   url.searchParams.set('punctuate', 'true');
   // Keep learners' words as spoken; avoid normalizing numbers/grammar or adding paid add-ons.
   if (Array.isArray(detectLanguages)) {
-    if (detectLanguages.length) for (const code of new Set(detectLanguages.map(languageCode))) url.searchParams.append('detect_language', code);
+    const codes = [...new Set(detectLanguages.map(languageCode))].filter(code => !undetectable.has(code));
+    if (codes.length) for (const code of codes) url.searchParams.append('detect_language', code);
     else url.searchParams.set('detect_language', 'true');
   } else url.searchParams.set('language', languageCode(language));
   // Detect-languages calls are the existing signed two-minute lesson exercise.
@@ -117,4 +122,4 @@ function createTranscriptionGuard(now = Date.now) {
   };
 }
 
-module.exports = { deepgramEnabled, languageCode, validateAudio, normalizeTranscript, transcribeDeepgram, createTranscriptionGuard };
+module.exports = { transcribe, hears, languageCode, validateAudio, normalizeTranscript, transcribeDeepgram, createTranscriptionGuard };

@@ -55,7 +55,10 @@ exports.open = (language, connect = defaultConnect) => {
   };
 };
 
+// Another provider chosen on the server answers in the same events as Deepgram.
 function defaultConnect(language) {
+  const other = require('./providers/transcription').listener(language);
+  if (other) return other.connect(language);
   const region = process.env.DEEPGRAM_REGION || 'eu';
   const host = region === 'global' ? 'api.deepgram.com' : 'api.eu.deepgram.com';
   const query = new URLSearchParams({model:'nova-3', language,
@@ -90,4 +93,5 @@ exports.upgrade = (req,socket,head) => {
     });
   });
 };
+exports.busy = () => wsServer.clients.size;
 exports.attach = server => server.on('upgrade', exports.upgrade);

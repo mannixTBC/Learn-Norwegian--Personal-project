@@ -2,6 +2,7 @@
 const express = require('express');
 const { isNetlifyRuntime } = require('../voiceAudioCache');
 const { cartesiaConfigured } = require('../cartesiaSpeech');
+const { cartesiaSpeaks } = require('../providers/speech');
 const router = express.Router();
 
 router.get('/status', (req, res) => {
@@ -10,7 +11,7 @@ router.get('/status', (req, res) => {
   res.json({
     configured: openai,
     androidTestAccessEnabled: process.env.ANDROID_TEST_UNLIMITED==='true',
-    providers: { openai, cartesia: cartesiaConfigured() },
+    providers: { openai, cartesia: !cartesiaSpeaks() || cartesiaConfigured() },
     questionAudioCache: isNetlifyRuntime() ? 'netlify' : 'local',
   });
 });

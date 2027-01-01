@@ -1,4 +1,5 @@
 'use strict';
+const voices = require('./providers/speech');
 
 // Public library voice: Lars — Casual Conversationalist (Norwegian).
 const LARS_VOICE_ID = 'd6dca1b6-cdd8-4e9c-823c-e03979261740';
@@ -45,6 +46,7 @@ function withoutLead(audio, milliseconds) {
 // Opens the connection to the voice provider while a reply is still being written,
 // so the first sentence does not wait for it. Sends no text and costs no speech.
 function warmLessonSpeech() {
+  if (voices.warm()) return;
   if (!process.env.CARTESIA_API_KEY || process.env.CARTESIA_WARM === 'false') return;
   fetch('https://api.cartesia.ai/', {method: 'HEAD', signal: AbortSignal.timeout(3000)}).then(response => response.body?.cancel(), () => {});
 }
@@ -52,8 +54,20 @@ function warmLessonSpeech() {
 async function lessonSpeech({text, voice = 'male', slow = false, locale = 'no-NO', voiceId: selectedVoiceId, stream = false, signal}) {
   if (typeof text !== 'string' || !text.trim()) throw fail('Lipsește textul pentru pronunție.', 400);
   if (text.length > 3000) throw fail('Textul este prea lung pentru un singur fragment audio.', 413);
-  const key = process.env.CARTESIA_API_KEY;
   const role = voice === 'female' || voice === 'nora' ? voice : 'male';
+  const transcript = text.trim();
+  // Another provider chosen on the server speaks instead, with its own voice for the role.
+  const other = voices.speaker(locale);
+  if (other) {
+    const speed = other.speed(role, slow), cacheKey = JSON.stringify([other.name, other.voice(role), other.model(), locale, speed, transcript]);
+    const ready = audioCache.get(cacheKey);
+    if (ready) return complete(ready, other.name + '-cache', role);
+    const made = await other.render({text: transcript, role, speed, stream, signal});
+    if (made.body) return {stream: passing(made.body, cacheKey, 'Vocea a returnat un fragment audio gol.'), headers: audioHeaders(other.name, role)};
+    remember(cacheKey, made.audio);
+    return complete(made.audio, other.name, role);
+  }
+  const key = process.env.CARTESIA_API_KEY;
   const voiceId = selectedVoiceId || (role !== 'male'
     ? process.env.CARTESIA_FEMALE_VOICE_ID || process.env.CARTESIA_VOICE_ID
     : process.env.CARTESIA_MALE_VOICE_ID || LARS_VOICE_ID);
@@ -61,7 +75,6 @@ async function lessonSpeech({text, voice = 'male', slow = false, locale = 'no-NO
   const model = process.env.CARTESIA_LESSON_MODEL_ID || 'sonic-3.6-2026-08-27';
   const version = process.env.CARTESIA_API_VERSION || '2026-08-14';
   const speed = slow ? 0.75 : (role === 'male' ? 0.94 : 0.85);
-  const transcript = text.trim();
   // Smaller files reach the phone sooner. Unset, the format is as before.
   const bitRate = whole(process.env.CARTESIA_LESSON_BIT_RATE, 128000), sampleRate = whole(process.env.CARTESIA_LESSON_SAMPLE_RATE, 44100);
   const lead = stream ? 0 : whole(process.env.CARTESIA_TRIM_LEAD_MS, 0);
@@ -82,42 +95,43 @@ async function lessonSpeech({text, voice = 'male', slow = false, locale = 'no-NO
     // The status alone: no provider text, credentials or lesson text.
     if (!response.ok) console.warn(JSON.stringify({event:'lesson_speech_refused',status:response.status,characters:transcript.length}));
     if (!response.ok) throw fail('Cartesia nu a putut genera replica. Încearcă din nou.', 502);
-    if (stream) {
-      async function* chunks() {
-        const parts = [];
-        let size = 0;
-        for await (const chunk of response.body) {
-          size += chunk.length;
-          if (size <= MAX_CACHE_BYTES) parts.push(chunk);
-          yield chunk;
-        }
-        if (!size) throw fail('Cartesia a returnat un fragment audio gol.', 502);
-        if (size <= MAX_CACHE_BYTES) remember(Buffer.concat(parts, size));
-      }
-      return {stream: chunks(), headers: {'Content-Type': 'audio/mpeg', 'Cache-Control': 'private, max-age=86400',
-        'X-Audio-Provider': 'cartesia', 'X-Audio-Voice': role}};
-    }
+    if (stream) return {stream: passing(response.body, cacheKey, 'Cartesia a returnat un fragment audio gol.'), headers: audioHeaders('cartesia', role)};
     audio = Buffer.from(await response.arrayBuffer());
     if (!audio.length) throw fail('Cartesia a returnat un fragment audio gol.', 502);
     audio = withoutLead(audio, lead);
-    remember(audio);
+    remember(cacheKey, audio);
   }
-  function remember(audio) {
-    if (audio.length <= MAX_CACHE_BYTES) {
-      while (audioCache.size >= 100 || cacheBytes + audio.length > MAX_CACHE_BYTES) {
-        const oldest = audioCache.keys().next().value;
-        cacheBytes -= audioCache.get(oldest).length;
-        audioCache.delete(oldest);
-      }
-      // Concurrent requests for the same line may have filled the entry meanwhile.
-      cacheBytes -= audioCache.get(cacheKey)?.length || 0;
-      audioCache.set(cacheKey, audio);
-      cacheBytes += audio.length;
-    }
+  return complete(audio, cached ? 'cartesia-cache' : 'cartesia', role);
+}
+
+const audioHeaders = (provider, role) => ({'Content-Type': 'audio/mpeg', 'Cache-Control': 'private, max-age=86400',
+  'X-Audio-Provider': provider, 'X-Audio-Voice': role});
+const complete = (audio, provider, role) => ({audio, headers: {...audioHeaders(provider, role), 'Content-Length': String(audio.length)}});
+
+function remember(cacheKey, audio) {
+  if (audio.length > MAX_CACHE_BYTES) return;
+  while (audioCache.size >= 100 || cacheBytes + audio.length > MAX_CACHE_BYTES) {
+    const oldest = audioCache.keys().next().value;
+    cacheBytes -= audioCache.get(oldest).length;
+    audioCache.delete(oldest);
   }
-  return {audio, headers: {'Content-Type': 'audio/mpeg', 'Cache-Control': 'private, max-age=86400',
-    'X-Audio-Provider': cached ? 'cartesia-cache' : 'cartesia', 'X-Audio-Voice': role,
-    'Content-Length': String(audio.length)}};
+  // Concurrent requests for the same line may have filled the entry meanwhile.
+  cacheBytes -= audioCache.get(cacheKey)?.length || 0;
+  audioCache.set(cacheKey, audio);
+  cacheBytes += audio.length;
+}
+
+// The provider's audio, passed on as it arrives and kept once it is complete.
+async function* passing(body, cacheKey, empty) {
+  const parts = [];
+  let size = 0;
+  for await (const chunk of body) {
+    size += chunk.length;
+    if (size <= MAX_CACHE_BYTES) parts.push(chunk);
+    yield chunk;
+  }
+  if (!size) throw fail(empty, 502);
+  if (size <= MAX_CACHE_BYTES) remember(cacheKey, Buffer.concat(parts, size));
 }
 
 // A playable file around the provider's raw 16-bit mono samples.
@@ -139,7 +153,7 @@ function wav(samples, rate) {
 const spares = [];
 function prepareLessonSpeech() {
   const key = process.env.CARTESIA_API_KEY;
-  if (!key || spares.length >= 2) return;
+  if (!key || spares.length >= 2 || !voices.cartesiaSpeaks()) return;
   const version = process.env.CARTESIA_API_VERSION || '2026-08-14';
   try {
     const socket = new (require('ws'))('wss://api.cartesia.ai/tts/websocket?cartesia_version=' + encodeURIComponent(version),
@@ -161,9 +175,51 @@ function spareSocket() {
 
 // onChunk, when given, receives the raw audio (16-bit mono at openLessonSpeech.rate)
 // part by part as the provider sends it; finish() then resolves with its size only.
-function openLessonSpeech({voice = 'male', locale = 'no-NO', voiceId: selectedVoiceId, signal, Socket, onChunk}) {
-  const key = process.env.CARTESIA_API_KEY;
+function openLessonSpeech({voice = 'male', locale = 'no-NO', voiceId, signal, Socket, onChunk}) {
   const role = voice === 'female' || voice === 'nora' ? voice : 'male';
+  const parts = [];
+  let size = 0, settled = false, speech, resolve, reject;
+  const audio = new Promise((ok, no) => {resolve = ok; reject = no;});
+  audio.catch(() => {});
+  // Never expose provider responses, credentials or the spoken text in errors.
+  const failed = () => {
+    if (settled) return;
+    settled = true; reject(fail('Vocea nu a putut genera replica. Încearcă din nou.', 502)); speech?.close();
+  };
+  const heard = {
+    chunk(chunk) {
+      if (settled) return;
+      size += chunk.length;
+      if (size > 1700000) return failed();
+      if (onChunk) {try {onChunk(chunk);} catch {}} else parts.push(chunk);
+    },
+    done() {
+      if (settled) return;
+      if (!size) return failed();
+      settled = true; speech.close(); resolve(onChunk ? {streamed: size} : wav(Buffer.concat(parts, size), openLessonSpeech.rate));
+    },
+    failed,
+  };
+  const other = voices.speaker(locale);
+  speech = other ? voices.openSpeaker(other, {role, Socket}, heard) : openCartesia({role, locale, voiceId, Socket}, heard);
+  if (!speech) return null;
+  signal?.addEventListener('abort', failed, {once: true});
+  if (signal?.aborted) failed();
+  return {
+    push(text) {if (!settled && text) speech.push(text);},
+    finish(text) {if (!settled) speech.finish(text); return audio;},
+    cancel() {
+      if (settled) return;
+      speech.cancel?.();
+      failed();
+    },
+  };
+}
+openLessonSpeech.rate = 24000;
+
+// Cartesia's side of one sentence: its samples go to heard.chunk, then heard.done or heard.failed.
+function openCartesia({role, locale, voiceId: selectedVoiceId, Socket}, heard) {
+  const key = process.env.CARTESIA_API_KEY;
   const voiceId = selectedVoiceId || (role !== 'male'
     ? process.env.CARTESIA_FEMALE_VOICE_ID || process.env.CARTESIA_VOICE_ID
     : process.env.CARTESIA_MALE_VOICE_ID || LARS_VOICE_ID);
@@ -171,21 +227,16 @@ function openLessonSpeech({voice = 'male', locale = 'no-NO', voiceId: selectedVo
   const model = process.env.CARTESIA_LESSON_MODEL_ID || 'sonic-3.6-2026-08-27';
   const version = process.env.CARTESIA_API_VERSION || '2026-08-14';
   const wait = Number(process.env.CARTESIA_AHEAD_BUFFER_MS);
-  const rate = 24000, context = require('node:crypto').randomUUID();
+  const context = require('node:crypto').randomUUID();
   const fixed = {model_id: model, voice: voiceId, locale, context_id: context,
-    output_format: {container: 'raw', encoding: 'pcm_s16le', sample_rate: rate},
+    output_format: {container: 'raw', encoding: 'pcm_s16le', sample_rate: openLessonSpeech.rate},
     generation_config: {speed: role === 'male' ? 0.94 : 0.85},
     // The caller sends whole words in groups. Start speaking them at once.
     max_buffer_delay_ms: Number.isInteger(wait) && wait >= 0 && wait <= 5000 ? wait : 0};
   const socket = (!Socket && spareSocket()) || new (Socket || require('ws'))('wss://api.cartesia.ai/tts/websocket?cartesia_version=' + encodeURIComponent(version),
     {headers: {'X-API-Key': key, 'Cartesia-Version': version}});
-  const parts = [], waiting = [];
-  let size = 0, open = socket.readyState === 1, settled = false, resolve, reject;
-  const audio = new Promise((ok, no) => {resolve = ok; reject = no;});
-  audio.catch(() => {});
-  const close = () => {try {socket.close();} catch {}};
-  // Never expose provider responses, credentials or the spoken text in errors.
-  const failed = () => {if (!settled) {settled = true; reject(fail('Cartesia nu a putut genera replica. Încearcă din nou.', 502));} close();};
+  const waiting = [];
+  let open = socket.readyState === 1;
   const send = message => {
     const data = JSON.stringify({...fixed, ...message});
     if (open) socket.send(data); else waiting.push(data);
@@ -193,33 +244,19 @@ function openLessonSpeech({voice = 'male', locale = 'no-NO', voiceId: selectedVo
   socket.on('open', () => {open = true; for (const data of waiting.splice(0)) socket.send(data);});
   socket.on('message', raw => {
     let event;
-    try {event = JSON.parse(raw.toString());} catch {return failed();}
-    if (settled) return;
-    if (event.type === 'chunk' && typeof event.data === 'string') {
-      const chunk = Buffer.from(event.data, 'base64');
-      size += chunk.length;
-      if (size > 1700000) return failed();
-      if (onChunk) {try {onChunk(chunk);} catch {}} else parts.push(chunk);
-    } else if (event.type === 'error') failed();
-    else if (event.type === 'done') {
-      if (!size) return failed();
-      settled = true; close(); resolve(onChunk ? {streamed: size} : wav(Buffer.concat(parts, size), rate));
-    }
+    try {event = JSON.parse(raw.toString());} catch {return heard.failed();}
+    if (event.type === 'chunk' && typeof event.data === 'string') heard.chunk(Buffer.from(event.data, 'base64'));
+    else if (event.type === 'error') heard.failed();
+    else if (event.type === 'done') heard.done();
   });
-  socket.on('error', failed);
-  socket.on('close', failed);
-  signal?.addEventListener('abort', failed, {once: true});
-  if (signal?.aborted) failed();
+  socket.on('error', heard.failed);
+  socket.on('close', heard.failed);
   return {
-    push(text) {if (!settled && text) send({transcript: text, continue: true});},
-    finish(text) {if (!settled) send({transcript: text, continue: false}); return audio;},
-    cancel() {
-      if (settled) return;
-      try {if (open) socket.send(JSON.stringify({context_id: context, cancel: true}));} catch {}
-      failed();
-    },
+    push(text) {send({transcript: text, continue: true});},
+    finish(text) {send({transcript: text, continue: false});},
+    cancel() {try {if (open) socket.send(JSON.stringify({context_id: context, cancel: true}));} catch {}},
+    close() {try {socket.close();} catch {}},
   };
 }
 
-openLessonSpeech.rate = 24000;
 module.exports = {lessonSpeech, openLessonSpeech, prepareLessonSpeech, warmLessonSpeech, withoutLead};

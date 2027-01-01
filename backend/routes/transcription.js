@@ -3,7 +3,7 @@ const {requireTranscriptionLanguage} = require('../languageContext');
 const express = require('express');
 const {isAndroidTestUser}=require('../androidTestAccess');
 const { requireAuth } = require('../middleware/authSupabaseUser');
-const { deepgramEnabled, languageCode, validateAudio, transcribeDeepgram, createTranscriptionGuard } = require('../deepgramTranscription');
+const { hears, languageCode, validateAudio, transcribe, createTranscriptionGuard } = require('../deepgramTranscription');
 const router = express.Router();
 const speech = require('../dialogueSpeech');
 const reserve = createTranscriptionGuard();
@@ -20,9 +20,9 @@ router.post('/', async (req, res) => {
   try {
     const audio = validateAudio(req.body);
     const language = languageCode(requireTranscriptionLanguage(req.body.language));
-    if (!deepgramEnabled()) return res.status(503).json({ error: 'Transcrierea Deepgram nu este încă activată.', code: 'STT_NOT_CONFIGURED' });
+    if (!hears(language)) return res.status(503).json({ error: 'Transcrierea nu este disponibilă momentan.', code: 'STT_NOT_CONFIGURED' });
     release = reserve(req.userId,isAndroidTestUser(req));
-    const result = await transcribeDeepgram({ ...audio, language, signal: controller.signal });
+    const result = await transcribe({ ...audio, language, signal: controller.signal });
     speech.note(req.userId, conversation(req.body), result.duration);
     if (!controller.signal.aborted) res.json(result);
   } catch (error) {
@@ -36,8 +36,8 @@ router.post('/', async (req, res) => {
 });
 router.post('/live', (req,res,next)=>{
   try {
-    if(!deepgramEnabled() || !process.env.DEEPGRAM_API_KEY)return res.sendStatus(503);
     const language=languageCode(requireTranscriptionLanguage(req.body?.language));
+    if(!hears(language))return res.sendStatus(503);
     const ticket=require('../liveDictation').issue(language,reserve(req.userId,isAndroidTestUser(req)),
       seconds=>speech.note(req.userId,conversation(req.body),seconds));
     res.json({ticket});

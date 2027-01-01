@@ -7,6 +7,9 @@ const teaching=require('../lessonDialogue.cjs');
 const { createTurnReplay } = require('../turnReplay');
 
 const { getOpenAI, isOpenAIConfigured } = require('../openai');
+const { thinker } = require('../providers/llm');
+const model = () => thinker('chat') || getOpenAI();
+const modelConfigured = () => !!thinker('chat') || isOpenAIConfigured();
 const { requireAuth } = require('../middleware/authSupabaseUser');
 const { consumeChatQuota, recordChatUsage, refundChatQuota } = require('../chatUsage');
 const {
@@ -114,9 +117,9 @@ const translateWrap = fn => async (req, res) => {
   }
 };
 async function completeTranslation(req,messages,json=false){
- if(!isOpenAIConfigured())throw translateFail('Asistentul nu este configurat.',503);
+ if(!modelConfigured())throw translateFail('Asistentul nu este configurat.',503);
  await consumeChatQuota(req);let completion;
- try{completion=await getOpenAI().chat.completions.create({...textModelSettings('chat'),temperature:.4,max_completion_tokens:1400,store:false,...(json?{response_format:{type:'json_object'}}:{}),messages},{timeout:15000,maxRetries:0});
+ try{completion=await model().chat.completions.create({...textModelSettings('chat'),temperature:.4,max_completion_tokens:1400,store:false,...(json?{response_format:{type:'json_object'}}:{}),messages},{timeout:15000,maxRetries:0});
  const choice=completion?.choices?.[0];if(choice?.finish_reason!=='stop'||choice.message?.refusal||typeof choice.message?.content!=='string'||!choice.message.content.trim()||(!json && choice.message.content.length>6000))throw translateFail('Răspuns incomplet.',502);return choice.message.content;
  }finally{try{await recordChatUsage(req,completion?.usage||null);}catch(e){console.warn("free-conversation-usage",e.name);}}
 }
@@ -197,7 +200,7 @@ const addUsage = (left, right) => (left && right ? {
 async function requestReply(request, onUsage) {
   const deadline = Date.now() + REPLY_BUDGET_MS;
   const ask = async (input, timeout) => {
-    const completion = await getOpenAI().chat.completions.create(input, { timeout, maxRetries: 0 });
+    const completion = await model().chat.completions.create(input, { timeout, maxRetries: 0 });
     onUsage(completion?.usage || null);
     return completion;
   };
@@ -241,7 +244,7 @@ router.post('/turn', wrap(async (req, res) => {
     }));
   }
 
-  if (!isOpenAIConfigured()) throw fail('Asistentul virtual nu este configurat.', 503);
+  if (!modelConfigured()) throw fail('Asistentul virtual nu este configurat.', 503);
 
   res.json(await replayTurn([req.userId, sessionToken, message], () => evaluateTurn(req, session, context, message)));
 }));

@@ -2,6 +2,7 @@ const {voiceLanguage,currentLanguages,pairId} = require('../languageContext');
 const express = require('express');
 const {pipeline} = require('node:stream/promises');
 const {lessonSpeech} = require('../lessonSpeech');
+const {speaker} = require('../providers/speech');
 
 const router = express.Router();
 const fetch = typeof globalThis.fetch === 'function' ? globalThis.fetch : require('node-fetch');
@@ -35,7 +36,8 @@ const handleSpeech = async (req, res, next) => {
   const voice = input.voice === 'female' ? 'female' : 'male';
   const voiceId = voice === 'female' ? ELEVENLABS_FEMALE_VOICE_ID : ELEVENLABS_VOICE_ID;
 
-  if (input.provider === 'cartesia') {
+  // Requests without a provider are the website's older ones: ElevenLabs, unless another voice was chosen.
+  if (input.provider === 'cartesia' || speaker(voiceLanguage().speechLocale)) {
     try {
       const stream = req.method === 'GET' && input.stream === '1';
       const controller = new AbortController();
