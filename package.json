@@ -7,8 +7,8 @@
     "npm": ">=10"
   },
   "dependencies": {
-    "@capacitor/android": "^8.5.3",
-    "@capacitor/core": "^8.5.3",
+    "@capacitor/android": "^8.7.2",
+    "@capacitor/core": "^8.7.2",
     "@material-ui/core": "^4.7.0",
     "@material-ui/icons": "^4.5.1",
     "@netlify/blobs": "^11.1.4",
@@ -29,7 +29,7 @@
     "stripe": "^18.4.0",
     "styled-components": "^6.4.3",
     "weather-icons": "git+https://github.com/erikflowers/weather-icons.git",
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   },
   "scripts": {
     "test:transcription": "node --test backend/deepgramTranscription.test.cjs backend/routes/transcription.test.cjs backend/routes/voicePractice.test.js backend/voiceTranscriptDecision.test.js",
@@ -95,7 +95,7 @@
     ]
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.5.3",
+    "@capacitor/cli": "^8.7.2",
     "@vitejs/plugin-basic-ssl": "^2.3.0",
     "@vitejs/plugin-react": "latest",
     "concurrently": "latest",
